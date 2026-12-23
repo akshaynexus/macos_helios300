@@ -66,14 +66,22 @@ FLAGS=(-target "x86_64-apple-macos$MIN" -c -O2 -g0 -mkernel -nostdinc -nostdinc+
        -std=c++17 -fno-rtti -fno-exceptions -Wall -Wno-unused-parameter)
 clang++ "${FLAGS[@]}" "$SRC/nmhda.cpp" -o "$WORK/nmhda.o" || die "compile nmhda.cpp"
 echo "PASS compile nmhda.cpp"
+OBJS=("$WORK/nmhda.o")
+if [ -f "$SRC/nmhda_volume.cpp" ]; then
+	clang++ "${FLAGS[@]}" -Wno-deprecated-declarations -Wno-inconsistent-missing-override -Wno-#warnings \
+		"$SRC/nmhda_volume.cpp" -o "$WORK/nmhda_volume.o" || die "compile nmhda_volume.cpp"
+	echo "PASS compile nmhda_volume.cpp"
+	OBJS+=("$WORK/nmhda_volume.o")
+fi
 # Lilu's bundled startup source carries its own conversion and shadow warnings (build.sh).
 clang++ "${FLAGS[@]}" -Wno-sign-conversion -Wno-shadow "$LSDK/Library/plugin_start.cpp" -o "$WORK/plugin_start.o" || die "compile plugin_start.cpp"
 echo "PASS compile plugin_start.cpp (Lilu $LILU_VER SDK)"
+OBJS+=("$WORK/plugin_start.o")
 # nmhda.cpp carries its own KMOD_EXPLICIT_DECL(com.nullmoth.NMHDA, ..., NMHDA_kern_start, NMHDA_kern_stop),
 # so no _kmod_info TU is generated here (the check after the link makes sure it is there).
 BIN="$OUT/NMHDA.kext/Contents/MacOS/NMHDA"
 "$LD64" -arch x86_64 -platform_version macos "$MIN" "$SDK_VER" -syslibroot "$SDK" -kext -static -o "$BIN" \
-	"$WORK/nmhda.o" "$WORK/plugin_start.o" -L"$SDK/usr/lib" -lkmodc++ -lkmod \
+	"${OBJS[@]}" -L"$SDK/usr/lib" -lkmodc++ -lkmod \
 	2> >(grep -v -e "directory not found" -e "was built for newer macOS version" >&2) || die "link (a compiler builtin from cc_kext would show here)"
 cp "$SRC/Info.plist" "$OUT/NMHDA.kext/Contents/Info.plist"
 [ "$(od -An -tu4 -j12 -N4 "$BIN" | tr -d ' ')" = 11 ] || die "not MH_KEXT_BUNDLE"

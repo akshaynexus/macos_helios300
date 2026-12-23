@@ -51,17 +51,28 @@ done
 
 B="$OUT/NVMTLDriver.bundle"; rm -rf "$B"; mkdir -p "$B/Contents/MacOS"
 LOG="$OUT/NVMTLDriver.build.log"
-clang -target "x86_64-apple-macos$MIN" -isysroot "$SDK" -O2 -c -fvisibility=hidden "$CRT/x86.c" -o "$OUT/cpu_model.o" >"$LOG" 2>&1 ||
-	{ cat "$LOG"; die "compile compiler-rt cpu_model/x86.c"; }
+CLANG_RT="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$SDK")")")")")/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/lib/darwin/libclang_rt.osx.a"
+EXTRA_LIBS=()
+if [ -f "$CLANG_RT" ]; then
+	EXTRA_LIBS+=("$CLANG_RT")
+else
+	clang -target "x86_64-apple-macos$MIN" -isysroot "$SDK" -O2 -c -fvisibility=hidden "$CRT/x86.c" -o "$OUT/cpu_model.o" >"$LOG" 2>&1 ||
+		{ cat "$LOG"; die "compile compiler-rt cpu_model/x86.c"; }
+	EXTRA_LIBS+=("$OUT/cpu_model.o")
+fi
+PLUGIN_SRCS=(NVMTLDevice.m)
+if [ -f "$SRC/nvmtl_dlss.c" ]; then
+	PLUGIN_SRCS+=(nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c)
+fi
 # Linker: ld64.lld. Apple ld64-956.6 from cctools-port (the kexts' linker) aborts on this object with a
 # libstdc++ assertion (std::vector<ld::Fixup>::operator[] out of range) once every symbol resolves; the
 # NVK dylib links with it, this bundle does not. ld64.lld links it, and macho-check below proves the binds.
 command -v ld64.lld >/dev/null || skip "ld64.lld (LLVM lld) not found"
 ( cd "$SRC" && clang -target "x86_64-apple-macos$MIN" -isysroot "$SDK" -fuse-ld=lld \
 	-bundle -fobjc-arc -O1 -DNVMTL_RELEASE=1 -Wno-protocol -Wno-incomplete-implementation \
-	-Werror=unguarded-availability-new -I"$VKH/include" -o "$B/Contents/MacOS/NVMTLDriver" NVMTLDevice.m "$OUT/cpu_model.o" \
-	-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX ) \
-	>>"$LOG" 2>&1 || { grep -E ' error: |^ld: |Undefined|referenced from' "$LOG" | head -30; die "compile/link (log: $LOG)"; }
+	-Werror=unguarded-availability-new -I"$VKH/include" -o "$B/Contents/MacOS/NVMTLDriver" "${PLUGIN_SRCS[@]}" "${EXTRA_LIBS[@]}" \
+	-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv ) \
+	>>"$LOG" 2>&1 || { grep -E ' error: |^ld: |ld64\.lld:|Undefined|referenced from' "$LOG" | head -30; die "compile/link (log: $LOG)"; }
 echo "PASS compile + link NVMTLDriver ($(grep -c ': warning:' "$LOG" || true) warnings)"
 cat >"$B/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

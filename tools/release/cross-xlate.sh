@@ -34,11 +34,15 @@ cat >"$WORK/bin/cc" <<EOF
 #!/bin/sh
 exec clang -target x86_64-apple-macos$MIN -isysroot "$SDK" -fuse-ld=lld -Qunused-arguments "\$@"
 EOF
-chmod +x "$WORK/bin/cc"
+cat >"$WORK/bin/c++" <<EOF
+#!/bin/sh
+exec clang++ -target x86_64-apple-macos$MIN -isysroot "$SDK" -fuse-ld=lld -Qunused-arguments "\$@"
+EOF
+chmod +x "$WORK/bin/cc" "$WORK/bin/c++"
 # A fresh target dir every time: git archive stamps files with the commit time and cargo reuses objects
 # newer than their sources (build_xlate_release.sh has the same rule).
 export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$WORK/bin/cc"
-export CC_x86_64_apple_darwin="$WORK/bin/cc" AR_x86_64_apple_darwin=llvm-ar
+export CC_x86_64_apple_darwin="$WORK/bin/cc" CXX_x86_64_apple_darwin="$WORK/bin/c++" AR_x86_64_apple_darwin=llvm-ar
 export MACOSX_DEPLOYMENT_TARGET=$MIN SDKROOT="$SDK"
 export RUSTFLAGS="--remap-path-prefix=$SRC=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/build -C link-arg=-Wl,-install_name,@rpath/libnvmtl_translate.dylib"
 LOG="$OUT/libnvmtl_translate.cargo.log"
