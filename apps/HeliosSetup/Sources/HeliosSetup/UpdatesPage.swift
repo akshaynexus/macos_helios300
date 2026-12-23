@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Updates, Sparkle-style: check, read the release notes and the per-file changes, then Install (the next batch),
-// Update all (batch after batch, a restart between driver changes, the app reopening after each and asking before the
-// next part), Remind me later or Skip this version. Nothing installs without a click. "Roll back last update" undoes one applied unit.
+// Updates: Apple HIG software-update layout with detected-installation summary, release notes card,
+// System Settings-style preference switches, Dortania third-party kext checker, rollback card and Activity Log.
 #if canImport(AppKit)
     import AppKit
     import HeliosCore
@@ -10,13 +9,14 @@
     final class UpdatesPage {
         unowned let app: AppDelegate
         let view: NSScrollView
-        private let body = UI.stack([], spacing: 12)
-        private let installedLine = UI.label("")
-        private let stateLine = UI.secondary("")
-        private let (notesScroll, notes) = UI.logView(height: 220)
-        private let planLine = UI.label("", size: 12)
-        private let actions = UI.stack([], axis: .horizontal)
-        private let thirdParty = UI.stack([], spacing: 6)
+        private let body = UI.stack([], spacing: 16, alignment: .width)
+        private let installedTitle = UI.label("Checking installed version…", size: 14, weight: .semibold)
+        private let installedSub = UI.secondary("")
+        private let stateLine = UI.secondary("Click Check Now to query GitHub releases.")
+        private let (notesScroll, notes) = UI.logView(height: 200)
+        private let planLine = UI.label("", size: 12, color: .secondaryLabelColor)
+        private let actions = UI.stack([], axis: .horizontal, spacing: 8)
+        private let thirdParty = UI.stack([], spacing: 8, alignment: .width)
         private let (logScroll, logText) = UI.logView(height: 140)
         private var offer: UpdateOffer?
         private var staged: StagedRelease?
@@ -25,49 +25,69 @@
             self.app = app
             view = UI.page(body)
             let u = app.store.loadUser()
-            let pre = ActionButton.checkbox("Include pre-releases", on: u.includePrereleases ?? true) { [weak self] on in
+
+            let check = ActionButton.make("Check Now", symbol: "arrow.triangle.2.circlepath", prominent: true) { [weak self] in
+                self?.checkNow()
+            }
+            let statusHead = UI.stack(
+                [
+                    UI.iconView("shippingbox.fill", size: 22, weight: .medium, color: .controlAccentColor),
+                    UI.stack([installedTitle, installedSub], spacing: 2, alignment: .leading),
+                    UI.spacer(),
+                    check,
+                ], axis: .horizontal, spacing: 12, alignment: .centerY)
+            let statusCard = UI.card(UI.stack([statusHead, stateLine], spacing: 10, alignment: .width))
+
+            let notesCard = UI.card(
+                UI.stack(
+                    [UI.sectionHeader("Release Notes & Plan"), notesScroll, planLine, actions],
+                    spacing: 10, alignment: .width))
+
+            let preSwitch = ActionSwitch.make(on: u.includePrereleases ?? true) { [weak self] on in
                 self?.editUser { $0.includePrereleases = on }
             }
-            let daily = ActionButton.checkbox("Check once a day (a notification only, never an install)", on: u.dailyUpdateCheck)
-            { [weak self] on in
+            let dailySwitch = ActionSwitch.make(on: u.dailyUpdateCheck) { [weak self] on in
                 self?.setDaily(on)
             }
-            let check = ActionButton.make("Check now") { [weak self] in self?.checkNow() }
-            let rollback = ActionButton.make("Roll back last update") { [weak self] in self?.confirmRollback() }
-            let tp = ActionButton.checkbox(
-                "Also offer third-party kexts from Dortania's build repo (Lilu, WhateverGreen, AppleALC, "
-                    + "VirtualSMC, VoodooPS2, ...)", on: u.thirdPartyUpdates
-            ) { [weak self] on in
+            let tpSwitch = ActionSwitch.make(on: u.thirdPartyUpdates) { [weak self] on in
                 self?.editUser { $0.thirdPartyUpdates = on }
                 self?.renderThirdParty([])
             }
-            body.addArrangedSubview(UI.title("Updates"))
-            body.addArrangedSubview(installedLine)
-            body.addArrangedSubview(UI.stack([check, pre, daily], axis: .horizontal))
-            body.addArrangedSubview(stateLine)
-            body.addArrangedSubview(notesScroll)
-            body.addArrangedSubview(planLine)
-            body.addArrangedSubview(actions)
-            body.addArrangedSubview(UI.separator())
+            let prefsCard = UI.groupedList([
+                UI.settingRow(
+                    title: "Include pre-releases",
+                    subtitle: "Offer pre-release test builds from GitHub Releases", control: preSwitch),
+                UI.settingRow(
+                    title: "Check automatically once a day",
+                    subtitle: "Shows a notification only; never installs without your click", control: dailySwitch),
+                UI.settingRow(
+                    title: "Check Dortania third-party kexts",
+                    subtitle: "Lilu, WhateverGreen, AppleALC, VirtualSMC, VoodooPS2, BlueToolFixup…", control: tpSwitch),
+            ])
+
+            let rollbackBtn = ActionButton.make("Roll Back Last Update", symbol: "arrow.uturn.backward", destructive: true) {
+                [weak self] in self?.confirmRollback()
+            }
+            let rollbackCard = UI.card(
+                UI.settingRow(
+                    title: "Restore previous kexts and config.plist",
+                    subtitle: "Reverts the last applied update unit. Safe mode (Shift+Enter in OpenCore) is also available.",
+                    control: rollbackBtn))
+
+            let logCard = UI.card(UI.stack([UI.sectionHeader("Activity Log"), logScroll], spacing: 10, alignment: .width))
+
             body.addArrangedSubview(
                 UI.stack(
-                    [
-                        rollback,
-                        UI.secondary(
-                            "Restores the kept kexts and the config.plist of the "
-                                + "last applied update. If macOS does not start: Shift+Enter in "
-                                + "OpenCore (safe mode), or F12 and the stick; Help has the details."),
-                    ],
-                    axis: .horizontal))
-            body.addArrangedSubview(UI.separator())
-            body.addArrangedSubview(tp)
+                    [UI.title("Software Update"), UI.secondary("Signed, verified updates with automatic per-unit rollback.")],
+                    spacing: 4, alignment: .leading))
+            body.addArrangedSubview(statusCard)
+            body.addArrangedSubview(notesCard)
+            body.addArrangedSubview(UI.sectionHeader("Preferences"))
+            body.addArrangedSubview(prefsCard)
             body.addArrangedSubview(thirdParty)
-            body.addArrangedSubview(UI.label("Log", weight: .semibold, wrap: false))
-            body.addArrangedSubview(logScroll)
-            for v in [notesScroll, logScroll] {
-                v.translatesAutoresizingMaskIntoConstraints = false
-                v.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -40).isActive = true
-            }
+            body.addArrangedSubview(UI.sectionHeader("Recovery"))
+            body.addArrangedSubview(rollbackCard)
+            body.addArrangedSubview(logCard)
         }
 
         private func editUser(_ change: (inout UserState) -> Void) {
@@ -77,18 +97,35 @@
         }
 
         func refresh() {
-            let s = app.store.loadSystem()
-            if let i = s.installed {
-                installedLine.stringValue =
-                    "Installed: macos_helios300 \(i.tag)\(i.preRelease ? " (pre-release)" : ""), manifest \(i.manifestSha256.prefix(16))…"
-            } else {
-                installedLine.stringValue = "Installed: not recorded yet (the first step run from a release records it)"
-            }
-            if let p = s.pending {
-                stateLine.stringValue =
-                    "Update \(p.tag) is half applied (\(p.applied.count) unit(s) done): Check now, then continue."
-            }
-            renderActions()
+            background(
+                { () -> (SystemState, LoadedRelease, [String]) in
+                    let s = self.app.store.loadSystem()
+                    let rel = self.app.engine.loadRelease()
+                    let drivers = self.app.engine.detectedDrivers(rel.manifest, ctx: self.app.engine.probes())
+                    return (s, rel, drivers)
+                },
+                then: { s, rel, drivers in
+                    if let i = s.installed {
+                        self.installedTitle.stringValue =
+                            "macos_helios300 \(i.tag)\(i.preRelease ? " (Pre-release)" : "")"
+                        self.installedSub.stringValue =
+                            "Recorded installation · manifest \(i.manifestSha256.prefix(16))…"
+                    } else if let tag = rel.manifest.release?.tag, !drivers.isEmpty {
+                        self.installedTitle.stringValue = "macos_helios300 \(tag) (Detected)"
+                        self.installedSub.stringValue = "Active on this Mac: \(drivers.joined(separator: ", "))"
+                    } else if !drivers.isEmpty {
+                        self.installedTitle.stringValue = "Helios 300 Drivers Detected"
+                        self.installedSub.stringValue = drivers.joined(separator: ", ")
+                    } else {
+                        self.installedTitle.stringValue = "No Release Recorded Yet"
+                        self.installedSub.stringValue = "Choose a release folder or run a setup step to record a baseline."
+                    }
+                    if let p = s.pending {
+                        self.stateLine.stringValue =
+                            "Update \(p.tag) is partially applied (\(p.applied.count) unit(s) done): click Check Now to continue."
+                    }
+                    self.renderActions()
+                })
         }
 
         // MARK: check / download / apply
@@ -113,7 +150,7 @@
                     case .success(nil):
                         self.offer = nil
                         self.notes.string = ""
-                        self.stateLine.stringValue = "Up to date."
+                        self.stateLine.stringValue = "Your Mac is up to date."
                         self.planLine.stringValue = ""
                     case .failure(let e):
                         self.stateLine.stringValue = "Could not check: \(e)"
@@ -124,13 +161,12 @@
                 })
         }
 
-        /// The app reopened after a restart during "Update all": asks before the next part (it needs the password anyway).
         func resumeUpdate() {
             checkNow { [weak self] in
                 guard let self, let o = self.offer else { return }
                 UI.alert(
-                    "Continue updating to \(o.candidate.tag)?",
-                    "The previous part is applied. The next one asks for the administrator password.",
+                    "Continue Updating to \(o.candidate.tag)?",
+                    "The previous part has been applied. Click Continue to install the next part.",
                     buttons: ["Continue", "Later"], in: self.app.window
                 ) { [weak self] c in
                     if c == 0 { self?.apply(all: true) }
@@ -141,16 +177,17 @@
         private func renderActions() {
             UI.clear(actions)
             guard let o = offer else { return }
-            actions.addArrangedSubview(ActionButton.make("Install next step") { [weak self] in self?.apply(all: false) })
             actions.addArrangedSubview(
-                ActionButton.make("Update all (one driver change per restart)") { [weak self] in self?.apply(all: true) })
+                ActionButton.make("Install Next Step", prominent: true) { [weak self] in self?.apply(all: false) })
             actions.addArrangedSubview(
-                ActionButton.make("Remind me later") { [weak self] in
+                ActionButton.make("Update All") { [weak self] in self?.apply(all: true) })
+            actions.addArrangedSubview(
+                ActionButton.make("Remind Tomorrow") { [weak self] in
                     self?.editUser { $0.remindLaterUntil = Date().addingTimeInterval(86_400) }
-                    self?.stateLine.stringValue = "Reminder in a day."
+                    self?.stateLine.stringValue = "Reminder set for tomorrow."
                 })
             actions.addArrangedSubview(
-                ActionButton.make("Skip this version") { [weak self] in
+                ActionButton.make("Skip Version") { [weak self] in
                     self?.editUser { $0.skippedTag = o.candidate.tag }
                     self?.offer = nil
                     self?.renderActions()
@@ -162,7 +199,7 @@
             let log = logFile("update")
             let t = LogTail(path: log, view: logText)
             t.start()
-            stateLine.stringValue = "Downloading and verifying every file of \(o.candidate.tag)…"
+            stateLine.stringValue = "Downloading and verifying \(o.candidate.tag)…"
             let appliedBefore = Set(app.store.loadSystem().pending?.applied ?? [])
             background(
                 { () -> Result<Int32, Error> in
@@ -180,11 +217,13 @@
                         self.finishedApply(o, all: all, appliedBefore: appliedBefore)
                     case .success(let rc):
                         self.stateLine.stringValue =
-                            "The update stopped (exit \(rc)): see the log. What was applied can be rolled back."
-                        UI.alert("The update stopped", "Exit \(rc). The log shows where.", style: .warning, in: self.app.window)
+                            "Update stopped (exit \(rc)). See Activity Log; applied changes can be rolled back."
+                        UI.alert(
+                            "Update Stopped", "Exit \(rc). Review the Activity Log for details.", style: .warning,
+                            in: self.app.window)
                     case .failure(let e):
                         self.stateLine.stringValue = "\(e)"
-                        UI.alert("The update did not run", "\(e)", style: .warning, in: self.app.window)
+                        UI.alert("Update Did Not Run", "\(e)", style: .warning, in: self.app.window)
                     }
                     self.app.refreshAll()
                 })
@@ -197,11 +236,12 @@
             let applied = Set(pending?.applied ?? o.plan.units.map(\.id)).subtracting(appliedBefore)
             let units = o.plan.units.filter { applied.contains($0.id) }
             if units.contains(where: \.requiresRestart) {
-                let next = pending != nil && all ? " After the restart the app asks before applying the next part." : ""
-                app.offerRestart("Part of \(o.candidate.tag) is applied; a restart loads it.\(next)")
+                let next = pending != nil && all ? " After restarting, the app will prompt to continue." : ""
+                app.offerRestart("Part of \(o.candidate.tag) was applied; restart to load it.\(next)")
             } else if units.contains(where: { $0.kind == .app }) {
                 UI.alert(
-                    "The app was updated", "Reopen it to use the new version.", buttons: ["Reopen now", "Later"], in: app.window
+                    "App Updated", "Reopen Helios 300 Setup to use the new version.", buttons: ["Reopen Now", "Later"],
+                    in: app.window
                 ) { [weak self] c in
                     if c == 0, self?.app.engine.relaunch() == true { NSApp.terminate(nil) }
                 }
@@ -210,12 +250,13 @@
 
         private func confirmRollback() {
             guard let last = app.store.loadSystem().rollbacks.last else {
-                UI.alert("Nothing to roll back", "No update has been applied by this app yet.", in: app.window)
+                UI.alert("Nothing to Roll Back", "No update has been applied by this app yet.", in: app.window)
                 return
             }
             UI.alert(
-                "Roll back \(last.unit)?", "Puts back what \(last.toTag) replaced (applied \(last.date)). A restart follows.",
-                buttons: ["Roll back", "Cancel"], style: .warning, in: app.window
+                "Roll Back \(last.unit)?",
+                "Restores the files replaced by \(last.toTag) (applied \(last.date)). A restart follows.",
+                buttons: ["Roll Back", "Cancel"], style: .warning, in: app.window
             ) { [weak self] c in
                 guard c == 0, let self, self.app.beginWork(in: "the rollback") else { return }
                 let log = self.logFile("rollback")
@@ -230,9 +271,9 @@
                         case .success(0): self.app.offerRestart("Rolled back \(last.unit).")
                         case .success(let rc):
                             UI.alert(
-                                "The rollback stopped", "Exit \(rc). The log shows why.", style: .warning, in: self.app.window)
+                                "Rollback Stopped", "Exit \(rc). Review the Activity Log.", style: .warning, in: self.app.window)
                         case .failure(let e):
-                            UI.alert("The rollback did not run", "\(e)", style: .warning, in: self.app.window)
+                            UI.alert("Rollback Did Not Run", "\(e)", style: .warning, in: self.app.window)
                         }
                         self.app.refreshAll()
                     })
@@ -250,7 +291,7 @@
             }
         }
 
-        // MARK: third-party kexts (optional)
+        // MARK: third-party kexts
 
         private func checkThirdParty() {
             let m = app.engine.loadRelease().manifest
@@ -264,14 +305,19 @@
         private func renderThirdParty(_ ups: [ThirdPartyUpdate]) {
             UI.clear(thirdParty)
             guard app.store.loadUser().thirdPartyUpdates else { return }
-            if ups.isEmpty { thirdParty.addArrangedSubview(UI.secondary("Third-party kexts: current (Check now looks again).")) }
-            for u in ups {
-                let b = ActionButton.make("Update \(u.product)") { [weak self] in self?.applyThirdParty(u) }
+            if ups.isEmpty {
                 thirdParty.addArrangedSubview(
-                    UI.stack(
-                        [UI.label("\(u.product): \(u.installed ?? "?") → \(u.available)", wrap: false), b],
-                        axis: .horizontal))
+                    UI.callout(symbol: "checkmark.circle.fill", message: "Third-party kexts are up to date.", tint: .systemGreen))
+                return
             }
+            let rows = ups.map { u in
+                let b = ActionButton.make("Update", prominent: true, controlSize: .small) { [weak self] in
+                    self?.applyThirdParty(u)
+                }
+                return UI.settingRow(
+                    title: u.product, subtitle: "\(u.installed ?? "?") → \(u.available)", control: b)
+            }
+            thirdParty.addArrangedSubview(UI.groupedList(rows))
         }
 
         private func applyThirdParty(_ u: ThirdPartyUpdate) {
@@ -285,13 +331,13 @@
                     t.stop()
                     self.app.endWork()
                     switch r {
-                    case .success(0): self.app.offerRestart("\(u.product) \(u.available) is on the EFI partition.")
+                    case .success(0): self.app.offerRestart("\(u.product) \(u.available) was installed to the EFI partition.")
                     case .success(let rc):
                         UI.alert(
-                            "\(u.product): update stopped", "Exit \(rc). The log shows why.", style: .warning, in: self.app.window
-                        )
+                            "\(u.product): Update Stopped", "Exit \(rc). Review the Activity Log.", style: .warning,
+                            in: self.app.window)
                     case .failure(let e):
-                        UI.alert("\(u.product): update did not run", "\(e)", style: .warning, in: self.app.window)
+                        UI.alert("\(u.product): Update Did Not Run", "\(e)", style: .warning, in: self.app.window)
                     }
                     self.app.refreshAll()
                 })

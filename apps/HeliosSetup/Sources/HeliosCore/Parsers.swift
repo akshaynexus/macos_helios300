@@ -8,11 +8,64 @@ import Foundation
 public enum IORegParser {
     /// `ioreg -r -c <class> -d 1` (or -l) text -> {key: value}. The first occurrence of a key wins (the class's
     /// own node is printed first); string values lose their quotes, others stay as printed (Yes, 4, <0a>, {...}).
+    /// Inline dictionaries (such as `IODisplayParameters`) also expose their top-level nested keys when absent at the
+    /// outer level, so probes like AppleBacklightDisplay's `brightness` match the real macOS ioreg output.
     public static func properties(_ text: String) -> [String: String] {
         var out: [String: String] = [:]
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             guard let (key, value) = property(String(line)), out[key] == nil else { continue }
             out[key] = value
+            if value.hasPrefix("{"), value.hasSuffix("}") {
+                for (nestedKey, nestedValue) in inlineDictionary(value) where out[nestedKey] == nil {
+                    out[nestedKey] = nestedValue
+                }
+            }
+        }
+        return out
+    }
+
+    static func inlineDictionary(_ dict: String) -> [(String, String)] {
+        let chars = Array(dict)
+        guard chars.count >= 2, chars.first == "{", chars.last == "}" else { return [] }
+        var out: [(String, String)] = []
+        var i = 1
+        let end = chars.count - 1
+        while i < end {
+            while i < end, chars[i] == " " || chars[i] == "," || chars[i] == "\t" { i += 1 }
+            guard i < end, chars[i] == "\"" else { break }
+            i += 1
+            let keyStart = i
+            while i < end, chars[i] != "\"" { i += 1 }
+            guard i < end else { break }
+            let key = String(chars[keyStart..<i])
+            i += 1
+            while i < end, chars[i] == " " { i += 1 }
+            guard i < end, chars[i] == "=" else { break }
+            i += 1
+            while i < end, chars[i] == " " { i += 1 }
+            let valStart = i
+            var depth = 0
+            var inQuote = false
+            while i < end {
+                let c = chars[i]
+                if c == "\"" {
+                    inQuote.toggle()
+                } else if !inQuote {
+                    if c == "{" || c == "(" || c == "<" {
+                        depth += 1
+                    } else if c == "}" || c == ")" || c == ">" {
+                        if depth > 0 { depth -= 1 }
+                    } else if c == ",", depth == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            var value = String(chars[valStart..<i]).trimmingCharacters(in: .whitespaces)
+            if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                value = String(value.dropFirst().dropLast())
+            }
+            out.append((key, value))
         }
         return out
     }

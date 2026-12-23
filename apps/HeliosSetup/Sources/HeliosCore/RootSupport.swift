@@ -66,8 +66,54 @@ public enum RootBootstrap {
         exit $?
         """
 
+    public static let sessionScript = """
+        cli=$1 want=$2 parent=$3 sock=$4
+        shift 4
+        umask 077
+        dir=$(/usr/bin/mktemp -d "$parent/helios-setup.XXXXXX") || exit 126
+        if [ -L "$cli" ]; then /bin/rm -rf "$dir"; echo "helios-setup: $cli is a symbolic link" >&2; exit 126; fi
+        /bin/cp "$cli" "$dir/helios-setup" || { /bin/rm -rf "$dir"; exit 126; }
+        if [ "$(/usr/bin/id -u)" = 0 ]; then /usr/sbin/chown root:wheel "$dir" "$dir/helios-setup" || { /bin/rm -rf "$dir"; exit 126; }; fi
+        /bin/chmod 0700 "$dir" "$dir/helios-setup" || { /bin/rm -rf "$dir"; exit 126; }
+        got=$(/usr/bin/shasum -a 256 "$dir/helios-setup") || { /bin/rm -rf "$dir"; exit 126; }
+        got=${got%% *}
+        if [ "$got" != "$want" ]; then /bin/rm -rf "$dir"; echo "helios-setup: $cli changed after it was checked" >&2; exit 126; fi
+        ( "$dir/helios-setup" "$@" ; /bin/rm -rf "$dir" ) </dev/null >/dev/null 2>&1 &
+        pid=$!
+        i=0
+        while [ "$i" -lt 60 ]; do
+            if [ -S "$sock" ]; then exit 0; fi
+            if ! /bin/kill -0 "$pid" 2>/dev/null; then exit 1; fi
+            /bin/sleep 0.05
+            i=$((i + 1))
+        done
+        exit 1
+        """
+
     public static func argv(cli: String, sha256: String, runDir: String, arguments: [String]) -> [String] {
         ["/bin/sh", "-p", "-c", script, "helios-setup-bootstrap", cli, sha256, runDir] + arguments
+    }
+
+    public static func sessionArgv(
+        cli: String, sha256: String, runDir: String, socketPath: String, arguments: [String]
+    ) -> [String] {
+        ["/bin/sh", "-p", "-c", sessionScript, "helios-setup-session", cli, sha256, runDir, socketPath] + arguments
+    }
+
+    public static func parse(_ argv: [String]) -> (cli: String, sha256: String, runDir: String, arguments: [String])? {
+        guard argv.count >= 8, argv[0] == "/bin/sh", argv[1] == "-p", argv[2] == "-c",
+            argv[3] == script, argv[4] == "helios-setup-bootstrap"
+        else { return nil }
+        return (cli: argv[5], sha256: argv[6], runDir: argv[7], arguments: Array(argv.dropFirst(8)))
+    }
+
+    public static func parseSession(
+        _ argv: [String]
+    ) -> (cli: String, sha256: String, runDir: String, socketPath: String, arguments: [String])? {
+        guard argv.count >= 9, argv[0] == "/bin/sh", argv[1] == "-p", argv[2] == "-c",
+            argv[3] == sessionScript, argv[4] == "helios-setup-session"
+        else { return nil }
+        return (cli: argv[5], sha256: argv[6], runDir: argv[7], socketPath: argv[8], arguments: Array(argv.dropFirst(9)))
     }
 }
 

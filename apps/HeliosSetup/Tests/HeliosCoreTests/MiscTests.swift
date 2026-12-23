@@ -102,13 +102,64 @@ final class InstallerTests: XCTestCase {
     func testNeedsRoot() throws {
         let items = StepPlanner.items(try realSpec())
         let fb = try XCTUnwrap(items.first { $0.id == "gpu-fb" })
-        XCTAssertTrue(Installer.needsRoot(fb, action: "check"))
+        XCTAssertFalse(Installer.needsRoot(fb, action: "check"), "install-gpu.sh dry-run is read-only")
+        XCTAssertTrue(Installer.needsRoot(fb, action: "install"))
         XCTAssertFalse(Installer.needsRoot(fb, action: "status"))
+        let audio = try XCTUnwrap(items.first { $0.id == "audio-voodoohda" })
+        XCTAssertTrue(Installer.needsRoot(audio, action: "check"))
         let sleep = try XCTUnwrap(items.first { $0.id == "sleep" })
         XCTAssertTrue(Installer.needsRoot(sleep, action: "install"))
         XCTAssertFalse(Installer.needsRoot(sleep, action: "check"))
         let oc = try XCTUnwrap(items.first { $0.id == "opencore" })
         XCTAssertTrue(Installer.needsRoot(oc, action: "check"), "mounting the ESP needs root")
+    }
+
+    func testSessionPrivilegedRunnerPromptsOnlyOncePerSession() throws {
+        let t = tempDir(self)
+        var bootstrapPrompts = 0
+        var serverThread: Thread?
+        let bootstrap = FakePrivileged { argv, _, _ in
+            bootstrapPrompts += 1
+            guard let parsed = RootBootstrap.parseSession(argv), parsed.arguments.first == "_root-session",
+                let sIdx = parsed.arguments.firstIndex(of: "--socket"),
+                let pIdx = parsed.arguments.firstIndex(of: "--parent-pid"),
+                let uIdx = parsed.arguments.firstIndex(of: "--uid"),
+                let tIdx = parsed.arguments.firstIndex(of: "--token-file")
+            else { return 1 }
+            let sock = parsed.arguments[sIdx + 1]
+            let pid = pid_t(parsed.arguments[pIdx + 1]) ?? 0
+            let uid = uid_t(parsed.arguments[uIdx + 1]) ?? 0
+            let tok = parsed.arguments[tIdx + 1]
+            let ready = DispatchSemaphore(value: 0)
+            let thread = Thread {
+                _ = RootSessionServer.run(
+                    socketPath: sock, parentPid: pid, allowedUid: uid, tokenFile: tok
+                ) { reqArgs in
+                    reqArgs.contains("fail") ? 4 : 0
+                }
+            }
+            serverThread = thread
+            thread.start()
+            for _ in 0..<100 {
+                if FileManager.default.fileExists(atPath: sock) {
+                    ready.signal()
+                    break
+                }
+                usleep(10_000)
+            }
+            _ = ready.wait(timeout: .now() + 2)
+            return 0
+        }
+        let runner = SessionPrivilegedRunner(bootstrapRunner: bootstrap, socketDir: t, tokenDir: t)
+        let cmd1 = RootBootstrap.argv(cli: "/cli", sha256: "abc", runDir: t, arguments: ["_root", "step", "one"])
+        let cmd2 = RootBootstrap.argv(cli: "/cli", sha256: "abc", runDir: t, arguments: ["_root", "step", "two"])
+        let cmd3 = RootBootstrap.argv(cli: "/cli", sha256: "abc", runDir: t, arguments: ["_root", "fail"])
+        XCTAssertEqual(runner.runAsRoot(cmd1, prompt: "first", output: nil), 0)
+        XCTAssertEqual(runner.runAsRoot(cmd2, prompt: "second", output: nil), 0)
+        XCTAssertEqual(runner.runAsRoot(cmd3, prompt: "third", output: nil), 4)
+        XCTAssertEqual(bootstrapPrompts, 1, "administrator prompt must appear only once per session")
+        runner.shutdown()
+        for _ in 0..<50 where serverThread?.isFinished == false { usleep(10_000) }
     }
 
     func testOsascriptGetsArgumentsNotShellText() {

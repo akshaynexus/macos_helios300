@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Status: one-glance health from the manifest's `health` table (read-only probes: ioreg, kmutil, system_profiler,
-// pmset, nvram). The network name stays hidden unless asked. "Copy diagnostics" copies a sanitized report (no MAC
-// addresses, serial numbers, UUIDs, network names) for the developer.
+// System Status: Apple HIG health cards reading live hardware/kext probes (ioreg, kmutil, system_profiler, pmset,
+// nvram) with SF Symbols, status pills, privacy switch for SSID, and sanitized diagnostics export.
 #if canImport(AppKit)
     import AppKit
     import HeliosCore
@@ -10,25 +9,36 @@
     final class StatusPage {
         unowned let app: AppDelegate
         let view: NSScrollView
-        private let body = UI.stack([], spacing: 12)
-        private let grid = UI.stack([], spacing: 12)
+        private let body = UI.stack([], spacing: 16, alignment: .width)
+        private let cards = UI.stack([], spacing: 12, alignment: .width)
         private var showPrivate = false
         private var rows: [HealthRow] = []
 
         init(app: AppDelegate) {
             self.app = app
             view = UI.page(body)
-            let refresh = ActionButton.make("Refresh") { [weak self] in self?.refresh() }
-            let copy = ActionButton.make("Copy diagnostics") { [weak self] in self?.copyDiagnostics() }
-            let reveal = ActionButton.checkbox("Show network name", on: false) { [weak self] on in
+
+            let copy = ActionButton.make("Copy Diagnostics", symbol: "doc.on.clipboard", prominent: true, controlSize: .small) {
+                [weak self] in self?.copyDiagnostics()
+            }
+            let revealSwitch = ActionSwitch.make(on: false) { [weak self] on in
                 self?.showPrivate = on
                 self?.render()
             }
-            body.addArrangedSubview(UI.title("Status"))
-            body.addArrangedSubview(UI.secondary("Read from the running system; nothing is changed here."))
-            body.addArrangedSubview(UI.stack([refresh, copy, reveal], axis: .horizontal))
-            body.addArrangedSubview(UI.separator())
-            body.addArrangedSubview(grid)
+            let revealLabel = UI.label("Show Wi-Fi Name", size: 12, color: .secondaryLabelColor, wrap: false)
+            let header = UI.stack(
+                [
+                    UI.stack(
+                        [
+                            UI.title("System Status"),
+                            UI.secondary("Live hardware and driver telemetry read directly from macOS (read-only)."),
+                        ], spacing: 4, alignment: .leading),
+                    UI.spacer(),
+                    revealLabel, revealSwitch, copy,
+                ], axis: .horizontal, spacing: 10, alignment: .centerY)
+
+            body.addArrangedSubview(header)
+            body.addArrangedSubview(cards)
         }
 
         func refresh() {
@@ -43,29 +53,48 @@
                 })
         }
 
+        private func symbolFor(_ id: String) -> String {
+            switch id {
+            case "boot": return "power.circle"
+            case "wifi": return "wifi"
+            case "bluetooth": return "dot.radiowaves.left.and.right"
+            case "gpu": return "cpu"
+            case "hdmi": return "display"
+            case "brightness": return "sun.max"
+            case "audio": return "speaker.wave.2"
+            case "sleep": return "moon.zzz"
+            default: return "checkmark.shield"
+            }
+        }
+
         private func render() {
-            UI.clear(grid)
+            UI.clear(cards)
             for r in rows {
-                let mark = r.ok.map { $0 ? "✓" : "✗" } ?? "•"
-                let color: NSColor = r.ok.map { $0 ? .systemGreen : .systemRed } ?? .secondaryLabelColor
-                var lines: [NSView] = [
-                    UI.stack(
-                        [
-                            UI.label(mark, size: 15, weight: .bold, color: color, wrap: false),
-                            UI.label(r.title, size: 14, weight: .semibold, wrap: false),
-                        ], axis: .horizontal)
-                ]
+                let (pillText, pillSym, tint): (String, String, NSColor) =
+                    switch r.ok {
+                    case true?: ("Healthy", "checkmark.circle.fill", .systemGreen)
+                    case false?: ("Attention", "exclamationmark.triangle.fill", .systemRed)
+                    case nil: ("Info", "info.circle.fill", .secondaryLabelColor)
+                    }
+                let head = UI.stack(
+                    [
+                        UI.iconView(symbolFor(r.id), size: 16, weight: .semibold, color: tint),
+                        UI.label(r.title, size: 14, weight: .semibold, wrap: false),
+                        UI.spacer(),
+                        UI.pill(text: pillText, symbol: pillSym, tint: tint),
+                    ], axis: .horizontal, spacing: 8, alignment: .centerY)
+
+                var lines: [NSView] = [head]
                 for l in r.lines {
-                    let value = l.result.isPrivate && !showPrivate ? "hidden" : l.result.value
-                    let c: NSColor = l.result.ok == false ? .systemRed : .labelColor
+                    let value = l.result.isPrivate && !showPrivate ? "Hidden" : l.result.value
+                    let valColor: NSColor = l.result.ok == false ? .systemRed : .labelColor
+                    let keyLabel = UI.label(l.label, size: 12, color: .secondaryLabelColor, wrap: false)
+                    keyLabel.widthAnchor.constraint(equalToConstant: 145).isActive = true
+                    let valLabel = UI.label(value, size: 12, color: valColor, wrap: true, selectable: true)
                     lines.append(
-                        UI.stack(
-                            [
-                                UI.label("\(l.label):", size: 12, color: .secondaryLabelColor, wrap: false),
-                                UI.label(value, size: 12, color: c, selectable: true),
-                            ], axis: .horizontal, spacing: 6))
+                        UI.stack([keyLabel, valLabel], axis: .horizontal, spacing: 10, alignment: .firstBaseline))
                 }
-                grid.addArrangedSubview(UI.stack(lines, spacing: 3))
+                cards.addArrangedSubview(UI.card(UI.stack(lines, spacing: 6, alignment: .width)))
             }
         }
 
@@ -77,9 +106,9 @@
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                     UI.alert(
-                        "Diagnostics copied",
-                        "Paste them into a message to the developer. MAC addresses, serial numbers, "
-                            + "UUIDs, the network name and local addresses are removed.", in: self.app.window)
+                        "Diagnostics Copied",
+                        "Sanitized diagnostics are on the clipboard. MAC addresses, serial numbers, "
+                            + "UUIDs, Wi-Fi names and local IP addresses were removed.", in: self.app.window)
                 })
         }
     }

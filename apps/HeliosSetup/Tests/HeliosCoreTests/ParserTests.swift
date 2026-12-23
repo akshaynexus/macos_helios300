@@ -34,6 +34,11 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(
             IORegParser.properties(#"  "brightness" = {"min"=0,"max"=1024,"value"=512}"#)["brightness"],
             #"{"min"=0,"max"=1024,"value"=512}"#)
+        let display =
+            #"      "IODisplayParameters" = {"commit"={"reg"=0},"brightness"={"min"=0,"max"=1024,"value"=721},"bklt"={"min"=0,"max"=1388,"value"=1388}}"#
+        let parsed = IORegParser.properties(display)
+        XCTAssertEqual(parsed["brightness"], #"{"min"=0,"max"=1024,"value"=721}"#)
+        XCTAssertEqual(parsed["bklt"], #"{"min"=0,"max"=1388,"value"=1388}"#)
     }
 
     func testKmutilRealCapture() {

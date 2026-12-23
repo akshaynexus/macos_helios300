@@ -80,5 +80,5 @@ public struct OsascriptRunner: PrivilegedRunner {
 /// The runner that fits this process: direct when root, otherwise the given interactive one.
 public func defaultPrivilegedRunner(gui: Bool) -> PrivilegedRunner {
     if geteuid() == 0 { return DirectRootRunner() }
-    return gui ? OsascriptRunner() : SudoRunner()
+    return gui ? SessionPrivilegedRunner() : SudoRunner()
 }

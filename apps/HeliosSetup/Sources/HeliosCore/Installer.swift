@@ -201,11 +201,18 @@ public struct Installer {
         }
     }
 
-    /// True when the action has to run as root: every script action except status, and `sudo` commands.
+    /// Scripts whose `check` (MODE=dry-run) is purely read-only and never invokes sudo/kmutil.
+    static let readOnlyDryRunScripts: Set<String> = ["install-gpu.sh"]
+
+    /// True when the action has to run as root: scripts (except status and read-only dry-runs), `sudo` commands,
+    /// and EFI operations (except status).
     public static func needsRoot(_ item: SetupItem, action: String) -> Bool {
         guard let line = item.command(action), let cmd = try? CommandParser.parse(line) else { return false }
         switch cmd {
-        case .script: return action != "status"
+        case .script(let name, _, _):
+            if action == "status" { return false }
+            if action == "check", readOnlyDryRunScripts.contains(name) { return false }
+            return true
         case .exec(_, let root, _): return root
         case .cli: return action != "status"
         }

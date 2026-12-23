@@ -33,6 +33,7 @@ struct Args {
     static let valued: Set<String> = [
         "--release", "--user", "--home", "--source", "--efi-source", "--staged", "--sha",
         "--app", "--product", "--zip", "--bundle", "--output", "--resources", "--baseline-sha", "--baseline-dir",
+        "--socket", "--parent-pid", "--uid", "--token-file",
     ]
 
     init(_ argv: [String]) {
@@ -184,14 +185,24 @@ func thirdParty(_ engine: Engine, _ a: Args) -> Int32 {
     } catch { fail("\(error)") }
 }
 
-/// `_root`: the half that runs as root (started by Engine through sudo / osascript / directly).
+func rootError(_ message: String, _ code: Int32 = 1) -> Int32 {
+    FileHandle.standardError.write(Data("helios-setup: \(message)\n".utf8))
+    return code
+}
+
+/// `_root`: the half that runs as root (started by Engine through sudo / osascript / `_root-session` / directly).
 func root(_ a: Args) -> Int32 {
-    guard geteuid() == 0 else { fail("_root must run as root", 77) }
+    guard geteuid() == 0 else { return rootError("_root must run as root", 77) }
     // `do shell script … with administrator privileges` can leave the real UID the user's; scripts and sudo must see root.
-    guard setuid(0) == 0 else { fail("_root could not become root fully (setuid)", 77) }
+    guard setuid(0) == 0 else { return rootError("_root could not become root fully (setuid)", 77) }
     // Held until this process exits.
-    guard RootLock.acquire() != nil else { fail("another Helios 300 Setup job is running; try again when it has finished", 75) }
-    guard let name = a.options["--user"], let home = a.options["--home"] else { fail("_root needs --user and --home") }
+    guard let lockFd = RootLock.acquire() else {
+        return rootError("another Helios 300 Setup job is running; try again when it has finished", 75)
+    }
+    defer { close(lockFd) }
+    guard let name = a.options["--user"], let home = a.options["--home"] else {
+        return rootError("_root needs --user and --home")
+    }
     let env = Environment.live(
         gui: false, executable: CommandLine.arguments[0], user: UserContext(name: name, home: home),
         resources: a.options["--resources"])
@@ -200,12 +211,12 @@ func root(_ a: Args) -> Int32 {
     switch a.word(1) {
     case "step":
         guard let id = a.word(2), let action = a.word(3), let rel = a.options["--release"] else {
-            fail("_root step ID ACTION --release DIR")
+            return rootError("_root step ID ACTION --release DIR")
         }
         return ops.step(id, action, releaseDir: rel, efiSource: a.options["--efi-source"], output: out)
     case "update-apply":
         guard let staged = a.options["--staged"], let sha = a.options["--sha"], let baseline = a.options["--baseline-sha"] else {
-            fail("_root update-apply --staged DIR --sha SHA --baseline-sha SHA|none")
+            return rootError("_root update-apply --staged DIR --sha SHA --baseline-sha SHA|none")
         }
         return ops.updateApply(
             staged: staged, sha: sha, baselineSha: baseline, baselineDir: a.options["--baseline-dir"],
@@ -215,21 +226,39 @@ func root(_ a: Args) -> Int32 {
         return ops.rollback(output: out)
     case "gpu-apps":
         guard let verb = a.word(2), let app = a.word(3), let rel = a.options["--release"] else {
-            fail("_root gpu-apps VERB APP --release DIR")
+            return rootError("_root gpu-apps VERB APP --release DIR")
         }
         return ops.gpuApps(verb, app: app, releaseDir: rel, output: out)
     case "thirdparty-apply":
         guard let p = a.options["--product"], let z = a.options["--zip"], let s = a.options["--sha"] else {
-            fail("_root thirdparty-apply ...")
+            return rootError("_root thirdparty-apply ...")
         }
         return ops.thirdPartyApply(product: p, zip: z, sha: s, bundles: a.multi["--bundle"] ?? [], output: out)
     default:
-        fail("unknown _root command")
+        return rootError("unknown _root command")
+    }
+}
+
+/// `_root-session`: persistent root helper started once per GUI app launch so the user enters the password once.
+func rootSession(_ a: Args) -> Int32 {
+    guard geteuid() == 0 else { return rootError("_root-session must run as root", 77) }
+    guard setuid(0) == 0 else { return rootError("_root-session could not become root fully (setuid)", 77) }
+    guard let sock = a.options["--socket"],
+        let pidStr = a.options["--parent-pid"], let parentPid = pid_t(pidStr),
+        let uidStr = a.options["--uid"], let allowedUid = uid_t(uidStr),
+        let tokenFile = a.options["--token-file"]
+    else { return rootError("_root-session needs --socket, --parent-pid, --uid, --token-file") }
+    return RootSessionServer.run(
+        socketPath: sock, parentPid: parentPid, allowedUid: allowedUid, tokenFile: tokenFile,
+        selfExecutable: CommandLine.arguments[0]
+    ) { reqArgs in
+        root(Args(reqArgs))
     }
 }
 
 let args = Args(Array(CommandLine.arguments.dropFirst()))
 if args.word(0) == "_root" { exit(root(args)) }
+if args.word(0) == "_root-session" { exit(rootSession(args)) }
 let engine = Engine(env: .live(gui: false, executable: CommandLine.arguments[0]))
 let release = args.options["--release"]
 

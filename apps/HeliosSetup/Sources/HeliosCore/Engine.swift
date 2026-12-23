@@ -91,6 +91,8 @@ public struct Overview {
     public var build: String
     public var boot: String
     public var scripts: [(String, Bool)]
+    /// Drivers and components detected live on this Mac (OpenCore, loaded Helios kexts, audio, USB map, CASyncFix).
+    public var detectedDrivers: [String]
     /// Set when the system state exists but does not read (root refuses to change anything until it does).
     public var stateProblem: String?
 }
@@ -131,6 +133,9 @@ public final class Engine {
         if let c = store.loadUser().releaseDir { candidates.append((c, .chosen)) }
         if let app = env.appPath { candidates.append(((app as NSString).deletingLastPathComponent, .besideApp)) }
         if let i = store.loadSystem().installed { candidates.append((i.releaseDir, .installed)) }
+        for name in (try? env.fs.list(env.user.home))?.sorted(by: >) ?? [] where name.hasPrefix("Helios300-") {
+            candidates.append(((env.user.home as NSString).appendingPathComponent(name), .installed))
+        }
         for (dir, source) in candidates {
             let path = (dir as NSString).appendingPathComponent("manifest.json")
             guard let raw = try? env.fs.read(path) else { continue }
@@ -178,7 +183,33 @@ public final class Engine {
         return Overview(
             release: rel, items: items, statuses: statuses, next: StepPlanner.next(items, statuses: statuses),
             restartPending: restart, bootSource: ctx.bootSource, build: ctx.build, boot: ctx.bootSession,
-            scripts: scripts, stateProblem: stateProblem)
+            scripts: scripts, detectedDrivers: detectedDrivers(rel.manifest, ctx: ctx), stateProblem: stateProblem)
+    }
+
+    /// Components detected live on this Mac (even when installed manually or from a stick rather than through this app).
+    public func detectedDrivers(_ manifest: Manifest, ctx: ProbeContext) -> [String] {
+        var out: [String] = []
+        if ctx.bootSource == "internal" { out.append("OpenCore (internal)") }
+        var seen = Set<String>()
+        for art in manifest.artifacts {
+            guard let bid = art.bundleId, let ver = ctx.loadedKexts[bid], !seen.contains(bid) else { continue }
+            seen.insert(bid)
+            let shortName = art.name.hasSuffix(".kext") ? String(art.name.dropLast(5)) : art.name
+            out.append("\(shortName) \(ver)")
+        }
+        let extras: [(String, String)] = [
+            ("com.trungkien.CASyncFix", "CASyncFix"),
+            ("com.dhinakg.USBToolBox.kext", "USBToolBox"),
+            ("org.voodoo.driver.VoodooHDA", "VoodooHDA"),
+            ("com.apple.driver.AppleHDA", "AppleHDA"),
+        ]
+        for (bid, label) in extras where !seen.contains(bid) {
+            if let ver = ctx.loadedKexts[bid] {
+                seen.insert(bid)
+                out.append("\(label) \(ver)")
+            }
+        }
+        return out
     }
 
     // MARK: steps

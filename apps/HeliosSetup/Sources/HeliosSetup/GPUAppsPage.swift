@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// GPU apps: which apps render on the GTX 1060, through the release's gpu-apps.sh (add/remove as root, run as you).
+// GPU Apps: Apple HIG app-offload manager with native app icons, NSSwitch toggles, and one-shot launch on GTX 1060.
 #if canImport(AppKit)
     import AppKit
     import HeliosCore
@@ -8,49 +8,60 @@
     final class GPUAppsPage: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         unowned let app: AppDelegate
         let view: NSScrollView
-        private let body = UI.stack([], spacing: 12)
+        private let body = UI.stack([], spacing: 16, alignment: .width)
         private let table = NSTableView()
-        private let note = UI.secondary("")
+        private let bannerHost = UI.stack([], spacing: 8, alignment: .width)
         private var apps: [(AppEntry, GPUApps.Decision)] = []
         private var withLog = false
 
-        static let explanation = """
-            Render offload, like prime-run on Linux: an app ticked here draws on the GTX 1060, and its frames are copied \
-            to the Intel HD 630, which drives the screen. 3D-heavy and Metal apps can run much faster; the copy adds a \
-            little latency and some power draw. System apps (Finder, Dock, the login window) always stay on the HD 630. \
-            A change applies the next time the app starts. The GTX 1060 runs at boot clocks (no reclocking yet).
-            """
+        static let explanation =
+            "Selected apps render on the GTX 1060 and present frames through the Intel HD 630 display output. "
+            + "System UI processes always remain on the HD 630. Changes apply the next time an app launches."
 
         init(app: AppDelegate) {
             self.app = app
             view = UI.page(body)
             super.init()
-            let col = { (id: String, title: String, w: CGFloat) -> NSTableColumn in
-                let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-                c.title = title
-                c.width = w
-                return c
-            }
-            table.addTableColumn(col("use", "Use GTX 1060", 110))
-            table.addTableColumn(col("name", "App", 260))
-            table.addTableColumn(col("exe", "Process", 200))
+
+            let appCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("app"))
+            appCol.title = "Application"
+            appCol.width = 460
+            let useCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("use"))
+            useCol.title = "GTX 1060"
+            useCol.width = 90
+
+            table.addTableColumn(appCol)
+            table.addTableColumn(useCol)
+            table.style = .inset
+            table.rowHeight = 40
+            table.usesAlternatingRowBackgroundColors = true
             table.dataSource = self
             table.delegate = self
-            table.usesAlternatingRowBackgroundColors = true
+
             let scroll = NSScrollView()
             scroll.documentView = table
             scroll.hasVerticalScroller = true
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-            scroll.heightAnchor.constraint(equalToConstant: 340).isActive = true
-            let runOnce = ActionButton.make("Run once on GTX 1060") { [weak self] in self?.runSelected() }
-            let log = ActionButton.checkbox("with the plugin log", on: false) { [weak self] on in self?.withLog = on }
-            let refresh = ActionButton.make("Refresh") { [weak self] in self?.refresh() }
-            body.addArrangedSubview(UI.title("Apps on the GTX 1060"))
-            body.addArrangedSubview(UI.label(Self.explanation, size: 12))
-            body.addArrangedSubview(note)
-            body.addArrangedSubview(scroll)
-            body.addArrangedSubview(UI.stack([runOnce, log, NSView(), refresh], axis: .horizontal))
-            scroll.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -40).isActive = true
+            scroll.drawsBackground = false
+            scroll.heightAnchor.constraint(equalToConstant: 360).isActive = true
+
+            let runOnce = ActionButton.make("Run Selected Once on GTX 1060", symbol: "play.fill", prominent: true) {
+                [weak self] in self?.runSelected()
+            }
+            let logSwitch = ActionSwitch.make(on: false) { [weak self] on in self?.withLog = on }
+            let footer = UI.stack(
+                [
+                    runOnce, UI.spacer(), UI.label("Capture plugin log", size: 12, color: .secondaryLabelColor, wrap: false),
+                    logSwitch,
+                ],
+                axis: .horizontal, spacing: 10, alignment: .centerY)
+
+            body.addArrangedSubview(
+                UI.stack(
+                    [UI.title("GPU Apps"), UI.secondary(Self.explanation)],
+                    spacing: 4, alignment: .leading))
+            body.addArrangedSubview(bannerHost)
+            body.addArrangedSubview(UI.card(scroll, padding: NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)))
+            body.addArrangedSubview(footer)
         }
 
         func refresh() {
@@ -58,10 +69,22 @@
                 { self.app.engine.gpuApps() },
                 then: { r in
                     self.apps = r.apps
-                    self.note.stringValue =
-                        r.listPresent
-                        ? "Ticking a box asks for the administrator password (the list is root-owned)."
-                        : "No allow list yet: install the Setup step “Metal plugin, translator and NVK” first."
+                    UI.clear(self.bannerHost)
+                    if r.listPresent {
+                        self.bannerHost.addArrangedSubview(
+                            UI.callout(
+                                symbol: "checkmark.circle.fill",
+                                message: "Per-app allow list is active at /Library/GPUBundles/nvmtl-allow.txt.",
+                                tint: .systemGreen))
+                    } else {
+                        self.bannerHost.addArrangedSubview(
+                            UI.callout(
+                                symbol: "info.circle.fill",
+                                title: "Metal Userspace Not Installed",
+                                message:
+                                    "Install “Metal plugin, translator and NVK” in Setup first to enable per-app GPU selection.",
+                                tint: .systemOrange))
+                    }
                     self.table.reloadData()
                 })
         }
@@ -70,15 +93,33 @@
 
         func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
             let (entry, decision) = apps[row]
-            switch column?.identifier.rawValue {
-            case "use":
-                let b = ActionButton.checkbox("", on: decision == .allowed) { [weak self] on in self?.set(entry, on) }
-                b.isEnabled = decision != .denied
-                b.toolTip = decision == .denied ? "denied by a rule in the allow list (system process)" : nil
-                return b
-            case "name": return UI.label(entry.name, wrap: false)
-            default: return UI.label(entry.executable, size: 12, color: .secondaryLabelColor, wrap: false)
+            if column?.identifier.rawValue == "use" {
+                let sw = ActionSwitch.make(on: decision == .allowed) { [weak self] on in self?.set(entry, on) }
+                sw.isEnabled = decision != .denied
+                sw.toolTip = decision == .denied ? "System process pinned to Intel HD 630" : nil
+                let wrap = NSView()
+                sw.translatesAutoresizingMaskIntoConstraints = false
+                wrap.addSubview(sw)
+                NSLayoutConstraint.activate([
+                    sw.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+                    sw.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+                ])
+                return wrap
             }
+            let icon = NSImageView()
+            icon.image = NSWorkspace.shared.icon(forFile: entry.path)
+            icon.imageScaling = .scaleProportionallyDown
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                icon.widthAnchor.constraint(equalToConstant: 24),
+                icon.heightAnchor.constraint(equalToConstant: 24),
+            ])
+            let name = UI.label(entry.name, size: 13, weight: .medium, wrap: false)
+            let sub = UI.label(
+                decision == .denied ? "\(entry.executable) · System UI (HD 630 only)" : entry.executable,
+                size: 11, color: .secondaryLabelColor, wrap: false)
+            let textCol = UI.stack([name, sub], spacing: 1, alignment: .leading)
+            return UI.stack([icon, textCol], axis: .horizontal, spacing: 10, alignment: .centerY)
         }
 
         private func set(_ entry: AppEntry, _ on: Bool) {
@@ -90,14 +131,14 @@
                 { Result { try self.app.engine.setGPU(entry, use: on) } },
                 then: { r in
                     self.app.endWork()
-                    if case .failure(let e) = r { UI.alert("Not changed", "\(e)", in: self.app.window) }
+                    if case .failure(let e) = r { UI.alert("Not Changed", "\(e)", in: self.app.window) }
                     self.refresh()
                 })
         }
 
         private func runSelected() {
             guard table.selectedRow >= 0, table.selectedRow < apps.count else {
-                UI.alert("Choose an app", "Select an app in the list first.", in: app.window)
+                UI.alert("No App Selected", "Select an application in the list first.", in: app.window)
                 return
             }
             let entry = apps[table.selectedRow].0
@@ -107,7 +148,8 @@
             }
             if log {
                 UI.alert(
-                    "Started", "\(entry.name) runs on the GTX 1060 once. Plugin log: /tmp/nvmtl-\(entry.executable).log",
+                    "Launched on GTX 1060",
+                    "\(entry.name) started with GTX 1060 offload enabled.\nLog: /tmp/nvmtl-\(entry.executable).log",
                     in: app.window)
             }
         }

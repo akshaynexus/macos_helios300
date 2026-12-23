@@ -161,7 +161,7 @@ final class EngineTests: RootFixture {
     func testCancelledPromptIsReported() throws {
         let rel = try releaseFolder()
         privileged.status = privilegedCancelled
-        XCTAssertThrowsError(try Engine(env: env()).perform("gpu-fb", "check", explicit: rel)) { e in
+        XCTAssertThrowsError(try Engine(env: env()).perform("audio-voodoohda", "check", explicit: rel)) { e in
             XCTAssertEqual(e as? EngineError, .cancelled)
         }
     }

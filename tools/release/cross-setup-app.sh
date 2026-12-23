@@ -78,6 +78,9 @@ for f in "$SELF"/tools/macos/audio-voodoohda.sh "$SELF"/tools/macos/audio-appleh
 done
 chmod 0755 "$APP/Contents/Resources/"*.sh
 cp "$SELF/tools/release/spec.json" "$APP/Contents/Resources/spec.json"
+if [ -f "$SELF/apps/HeliosSetup/Resources/AppIcon.icns" ]; then
+	cp "$SELF/apps/HeliosSetup/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 cp "$DRV/LICENSE" "$APP/Contents/Resources/PolyForm-Noncommercial-1.0.0.txt"
 cat >"$APP/Contents/Resources/NOTICE.txt" <<'NOTICE'
 Helios 300 Setup (macos_helios300 apps/HeliosSetup): GPL-2.0-only.
@@ -100,6 +103,8 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 	<string>Helios 300 Setup</string>
 	<key>CFBundleExecutable</key>
 	<string>HeliosSetup</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>$BUNDLE_ID</string>
 	<key>CFBundleInfoDictionaryVersion</key>

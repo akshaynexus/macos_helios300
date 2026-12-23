@@ -126,10 +126,15 @@ final class FakeHTTP: HTTPClient {
 final class FakePrivileged: PrivilegedRunner {
     var calls: [[String]] = []
     var status: Int32 = 0
+    var handler: (([String], String, String?) -> Int32)?
+
+    init(handler: (([String], String, String?) -> Int32)? = nil) {
+        self.handler = handler
+    }
 
     func runAsRoot(_ argv: [String], prompt: String, output: String?) -> Int32 {
         calls.append(argv)
-        return status
+        return handler?(argv, prompt, output) ?? status
     }
 }
 
