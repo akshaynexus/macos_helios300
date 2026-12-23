@@ -153,5 +153,16 @@ int main(){
      assert(s.stage==LinkStage::Connected && !s.radio.appliedDTIM && s.radio.appliedBeacon==100);
      s.radio.requestedPS=true;for(unsigned t=2000;t<2500;t+=10){d.tick(t);}
      assert(s.radio.appliedPS && s.radio.appliedDTIM==3 && s.radio.appliedBeacon==200);d.releaseWMIRuntime();}
+    // Dynamic PS holdoff: sustained traffic bursts disable WMI_STA_PS, and
+    // low-traffic idle cleanly re-enables it after kPSTrafficHoldoffMs.
+    {MaintenanceDriver d;auto &s=d._connection;s.radio.requestedPS=true;
+     for(unsigned t=2000;t<2400;t+=10){d.tick(t);}
+     assert(s.radio.appliedPS && !s.radio.psTrafficSuppressed);
+     s.rxPackets+=Ath10k::kPSTrafficBurstPackets;
+     for(unsigned t=2400;t<2700;t+=10){d.tick(t);}
+     assert(!s.radio.appliedPS && s.radio.psTrafficSuppressed);
+     for(unsigned t=4500;t<4900;t+=10){d.tick(t);}
+     assert(s.radio.appliedPS && !s.radio.psTrafficSuppressed);
+     d.releaseWMIRuntime();}
     puts("Station maintenance passed: actual serialized PS/power/ECHO, credit/timeout/drain failures, AP watchdog, firmware warning, DFS geometry and multicast subscriptions.");
 }

@@ -42,12 +42,12 @@ int main(){
     Ath10kPCIDevice d;assert(d.prepareRuntimePower());bool asleep=false;
     const auto &l=Ath10k::kQca6174RegisterLayout;const UInt32 rtc=Ath10k::rtcStateOffset(l),wake=Ath10k::socWakeOffset(l);
     assert(!d.idleRuntimePower(false,asleep) && !asleep && d.pci.control==0x8146);
-    Ath10k::nowMs=160;assert(!d.idleRuntimePower(false,asleep) && asleep && !d._runtimeWakeAsserted && d.bar[wake/4]==0);
+    Ath10k::nowMs=100+Ath10k::RuntimePowerState::kRuntimeIdleSleepMs;assert(!d.idleRuntimePower(false,asleep) && asleep && !d._runtimeWakeAsserted && d.bar[wake/4]==0);
     d.bar[rtc/4]=0;UInt32 delays=0;onDelay=[&](UInt32 us){delays+=us;d.bar[rtc/4]=l.rtcStateValueOn;};
     assert(d._regs.write32(0x100,42) && d._runtimeWakeAsserted && delays==5 && d._runtimePower.wakes==1 && !d._runtimeWakeLock->held);
     UInt32 v=0;assert(d._regs.read32(0x100,v) && v==42);const UInt32 wakes=d._runtimePower.wakes;
     assert(!d._regs.read32(1,v) && !d._regs.write32(0x90000,7) && d._runtimePower.wakes==wakes); // bounds before wake
-    d._connection.dataPending=1;Ath10k::nowMs=300;assert(!d.idleRuntimePower(false,asleep) && !asleep);d._connection.dataPending=0;
+    d._connection.dataPending=1;Ath10k::nowMs=100+2*Ath10k::RuntimePowerState::kRuntimeIdleSleepMs;assert(!d.idleRuntimePower(false,asleep) && !asleep);d._connection.dataPending=0;
     d._connection.maintenance.blocked=true;assert(!d.idleRuntimePower(false,asleep) && !asleep);d._connection.maintenance.blocked=false;
     d._connection.eapolPause=true;assert(!d.idleRuntimePower(false,asleep) && !asleep);d._connection.eapolPause=false;
     assert(!d.idleRuntimePower(true,asleep) && !asleep); // deferred IRQ/RX keeps wake

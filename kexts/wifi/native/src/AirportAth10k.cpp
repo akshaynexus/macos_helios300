@@ -195,7 +195,7 @@ bool AirportAth10k::bringUp(IOService *provider)
 
     AIRPORT_STEP("medium tables");
     OSDictionary *media=OSDictionary::withCapacity(2);
-    IONetworkMedium *medium=IONetworkMedium::medium(kIOMediumIEEE80211,54000000);
+    IONetworkMedium *medium=IONetworkMedium::medium(kIOMediumIEEE80211,866600000);
     IONetworkMedium *none=IONetworkMedium::medium(kIOMediumIEEE80211None,0);
     bool ok=media && medium && none && IONetworkMedium::addMedium(media,medium) && IONetworkMedium::addMedium(media,none) && publishMediumDictionary(media);
     if(ok)ok=setCurrentMedium(medium) && setSelectedMedium(medium);
@@ -370,7 +370,8 @@ bool AirportAth10k::setLinkStatus(UInt32 status,const IONetworkMedium *medium,UI
 
 void AirportAth10k::nativeLink(bool up)
 {
-    setLinkStatus(kIONetworkLinkValid|(up?kIONetworkLinkActive:0),up?activeMedium:nullptr,up?54000000:0);
+    const UInt64 speed=(up && netif)?netif->linkSpeedBps():0;
+    setLinkStatus(kIONetworkLinkValid|(up?kIONetworkLinkActive:0),up?activeMedium:nullptr,speed);
     setOutputThread(up);
 }
 

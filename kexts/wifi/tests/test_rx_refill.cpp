@@ -24,11 +24,14 @@ int main(){
         assert(!Ath10k::wmiReadLE32(static_cast<UInt8 *>(d._httRecycled[id].virtualAddress())+4));
         assert(Ath10k::wmiReadLE32(static_cast<UInt8 *>(d._httRxIndex.virtualAddress()))==((1024+i)&2047));
     }
-    // More than one batch: 128+72, no starvation/unbounded drain.
+    // More than one batch: budget+72 across two ranges when >255, no starvation/unbounded drain.
     constexpr unsigned budget=Ath10k::kHTTRxBudget;
     constexpr unsigned total=budget+72;
     for(unsigned i=0;i<total;++i)completeBuffer(d,d._rxSetup.bufferIds[(d._rxSetup.readIndex+i)&2047]);
-    d.deliver(1,indication(static_cast<UInt8>(total)));d.tick(24900);
+    std::vector<UInt8> big;
+    if(total<=255){big=indication(static_cast<UInt8>(total));}
+    else{big.assign(64,0);big[0]=1;big[2]=56;big[8]=1;big[15]=2;big[56]=200;big[57]=8;big[60]=static_cast<UInt8>(total-200);big[61]=8;}
+    d.deliver(1,big);d.tick(24900);
     assert(d._rxSetup.recycled==2200+budget && d._rxSetup.pendingMPDUs==72 && d._rxSetup.batchMax==budget);
     assert(d._rxSetup.budgetHits==1 && d._wmiLive.pollIntervalMs==1);
     d.tick(24901);assert(d._rxSetup.recycled==2200+total && !d._rxSetup.pendingMPDUs);

@@ -208,6 +208,7 @@ void Ath10kPCIDevice::publishConnection()
     setProperty("Ath10kConnectionChannelPowerLimitHalfDbm",Ath10k::stationPowerLimit(_connection),32);
     setProperty("Ath10kStationPowerSaveRequested",_connection.radio.requestedPS);
     setProperty("Ath10kStationPowerSaveApplied",_connection.radio.appliedPS);
+    setProperty("Ath10kStationPowerSaveTrafficHoldoff",_connection.radio.psTrafficSuppressed);
     setProperty("Ath10kStationDTIMPeriod",_connection.radio.appliedDTIM,32);
     setProperty("Ath10kAPDTIMPeriod",_connection.ap.timPresent?_connection.ap.dtimPeriod:0,32);
     setProperty("Ath10kStationTXPowerBlocked",_connection.radio.powerBlocked);
@@ -1147,7 +1148,8 @@ const char *Ath10kPCIDevice::serviceRadioMaintenance(UInt64 nowMs)
         // Own the complete WMI transaction, including the period after CE completion.
         if(s.submitted || s.stats.step || s.maintenance.step || s.csa.submitted || s.csa.phase>Ath10k::ChannelSwitchPhase::Drain ||
            s.disconnect>Ath10k::DisconnectStage::Drain){r.blocked=false;return nullptr;}
-        bool desired=r.requestedPS && s.disconnect==Ath10k::DisconnectStage::None && s.ap.timPresent && s.portAuthorized && !s.cancelRequested && !s.rekeyKind && !s.eapolPause &&
+        const bool psHoldoff=Ath10k::stationPowerSaveTrafficHoldoff(s,nowMs);
+        bool desired=r.requestedPS && !psHoldoff && s.disconnect==Ath10k::DisconnectStage::None && s.ap.timPresent && s.portAuthorized && !s.cancelRequested && !s.rekeyKind && !s.eapolPause &&
 #if AIRPORT_ATH10K_WPASEC
             !s.pmfTx.pending && !s.pmfTx.inFlight && !s.saQuery.active &&
 #endif
@@ -1376,14 +1378,19 @@ const char *Ath10kPCIDevice::submitDataPacket(const UInt8 *data,UInt32 bytes,UIn
     if(!Ath10k::dmaSpan32(buf.payload.dmaAddress(),2048) || !Ath10k::dmaSpan32(buf.command.dmaAddress(),256) ||
        !Ath10k::dmaSpan32(buf.fragments.dmaAddress(),16))return "data-tx-dma-span";
     const UInt32 entries=Ath10k::kCEHostConfig[4].srcEntries;
-    Ath10k::CESnapshot snap{};
-    if(!Ath10k::readCESnapshot(_regs,4,snap) || !validateBMIPipeStructure(4,snap) ||
-       snap.srcWriteIndex>=entries || snap.currentSrcRead>=entries)return "data-tx-ce-state";
+    const UInt32 base4=Ath10k::ceBaseAddress(4);
     if(!s.dataPending){
-        if(snap.currentSrcRead!=snap.srcWriteIndex)return "data-tx-ce-not-idle";
-        s.dataWrite=s.dataRead=snap.srcWriteIndex;
+        UInt32 sw=entries,sr=entries;
+        if(!_regs.read32(base4+Ath10k::kCESrcWriteIndex,sw) ||
+           !_regs.read32(base4+Ath10k::kCECurrentSrcRead,sr) ||
+           sw>=entries || sr>=entries)return "data-tx-ce-state";
+        if(sr!=sw)return "data-tx-ce-not-idle";
+        s.dataWrite=s.dataRead=sw;
+    }else if(Ath10k::ceRingNext(s.dataWrite,entries)==s.dataRead){
+        UInt32 sr=entries;
+        if(!_regs.read32(base4+Ath10k::kCECurrentSrcRead,sr) || sr>=entries)return "data-tx-ce-state";
+        if(Ath10k::ceRingNext(s.dataWrite,entries)==sr)return "data-tx-ce-producer";
     }
-    if(snap.srcWriteIndex!=s.dataWrite || Ath10k::ceRingNext(s.dataWrite,entries)==snap.currentSrcRead)return "data-tx-ce-producer";
     if(!_ceSrcRings[4].syncFromDevice())return "data-tx-ring-sync";
     bcopy(data,buf.payload.virtualAddress(),bytes); // DMA length bounds the payload; no per-packet 2KiB clear.
     auto *frags=static_cast<UInt8 *>(buf.fragments.virtualAddress());bzero(frags,16);
@@ -1412,10 +1419,10 @@ const char *Ath10kPCIDevice::serviceDataTX(UInt64 nowMs)
     serviceRXReorder(nowMs);
     auto &s=_connection;if(!s.dataPending){s.dataStallArmed=s.dataPauseArmed=false;return nullptr;}
     const UInt32 entries=Ath10k::kCEHostConfig[4].srcEntries,mask=entries-1;
-    Ath10k::CESnapshot snap{};
-    if(!Ath10k::readCESnapshot(_regs,4,snap) || !validateBMIPipeStructure(4,snap) ||
-       snap.srcWriteIndex!=s.dataWrite || snap.currentSrcRead>=entries)return "data-tx-completion-ce";
-    const UInt32 moved=(snap.currentSrcRead-s.dataRead)&mask,queued=(s.dataWrite-s.dataRead)&mask;
+    UInt32 currentSrcRead=entries;
+    if(!_regs.read32(Ath10k::ceBaseAddress(4)+Ath10k::kCECurrentSrcRead,currentSrcRead) ||
+       currentSrcRead>=entries)return "data-tx-completion-ce";
+    const UInt32 moved=(currentSrcRead-s.dataRead)&mask,queued=(s.dataWrite-s.dataRead)&mask;
     if(moved>queued)return "data-tx-ce-overrun";
     if(moved && !_ceSrcRings[4].syncFromDevice())return "data-tx-completion-sync";
     const bool blocked=s.txPauseMask || !_wmiScan.completed;
@@ -1425,7 +1432,7 @@ const char *Ath10kPCIDevice::serviceDataTX(UInt64 nowMs)
         const auto &slot=s.dataTX[index];
         IOLog("Ath10kMac: DATA TX watchdog reason=%s slot=%u id=%u age-ms=%llu bytes=%u pending=%u ce-consumed=%u htt-complete=%u ce-read=%u ce-write=%u pause=0x%x scan-active=%u stage=%u disconnect=%u channel=%u\n",
             reason,index,slot.id,age,slot.bytes,s.dataPending,slot.ceConsumed,slot.complete,
-            snap.currentSrcRead,snap.srcWriteIndex,s.txPauseMask,!_wmiScan.completed,
+            currentSrcRead,s.dataWrite,s.txPauseMask,!_wmiScan.completed,
             static_cast<UInt32>(s.stage),static_cast<UInt32>(s.disconnect),s.operatingChannel);
     };
     for(UInt32 i=0;i<Ath10k::kDataTxSlots;++i){
@@ -1466,7 +1473,7 @@ const char *Ath10kPCIDevice::serviceDataTX(UInt64 nowMs)
             }
         }
     }
-    s.dataRead=snap.currentSrcRead;
+    s.dataRead=currentSrcRead;
     if(s.dataPending && oldest==Ath10k::kDataTxSlots)return "data-tx-slot-accounting";
     if(!s.dataPending){s.dataStallArmed=s.dataPauseArmed=false;}
     else if(blocked){

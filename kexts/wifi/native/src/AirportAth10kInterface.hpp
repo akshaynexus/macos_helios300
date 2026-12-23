@@ -249,6 +249,7 @@ public:
     void systemPowerChanged(bool on); // PM sleep/wake (registry mirror, fast poll)
     void stationMACChanged(const uint8_t *mac,bool permanent);
     uint32_t sessionState() const;
+    uint64_t linkSpeedBps() const;
 private:
     struct CoreAdapter : AirportBridge::Core { AirportAth10kInterface *owner=nullptr; int call(const AthControl::Request &,AthControl::Response &) override; };
     struct SinkAdapter : AirportBridge::Sink { AirportAth10kInterface *owner=nullptr; void post(uint32_t,const void *,size_t) override; void linkState(bool) override; };

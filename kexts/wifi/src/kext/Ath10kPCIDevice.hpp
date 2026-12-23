@@ -194,6 +194,7 @@ private:
 
     bool startRuntimeCEIRQ();
     bool stopRuntimeCEIRQ();
+    bool armRuntimeCE1Pool();
     bool htcRepostRuntimeReceive();
     bool htcSubmitControlFrame(const UInt8 *request, UInt32 requestBytes,
                                bool expectResponse, UInt16 expectedMessageId,
@@ -568,6 +569,10 @@ private:
     Ath10kDMABuffer _bmiRequestBuffer;
     Ath10kDMABuffer _bmiResponseBuffer;
     Ath10kDMABuffer _htcReadyBuffer;
+    Ath10kDMABuffer _runtimeCE1Pool[Ath10k::kRuntimeCE1PoolCount];
+    UInt8 _runtimeCE1SlotBuf[512]{};
+    bool _runtimeCE1PoolActive = false;
+    bool _runtimeCE1MorePending = false;
     Ath10kDMABuffer _htcControlBuffer;
     Ath10kDMABuffer _wmiRxBuffer;
     Ath10k::WMIBootstrapState _wmi{};

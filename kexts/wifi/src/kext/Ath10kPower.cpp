@@ -249,6 +249,7 @@ void Ath10kPCIDevice::resetRuntimeServices()
     _wmiLive=Ath10k::WMIRuntimeState{};
     _runtimePower=Ath10k::RuntimePowerState{};_runtimePowerCleanup=false;_runtimeASPM=false;
     _runtimeIRQArmed=false;_runtimeIRQMaskFailed=false;_runtimeIRQDeferred=false;_runtimeIRQUnmaskStep=0;
+    _runtimeCE1PoolActive=false;
     _nextRxDoneRetryMs=0;_lastMaintenanceRxPackets=_lastMaintenanceTxPackets=0;_dataTXStalled=false;
     _controlOwner=nullptr;
 }

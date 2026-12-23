@@ -254,7 +254,7 @@ void Ath10kPCIDevice::runtimeIRQAction(OSObject *owner,IOInterruptEventSource *s
         if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
             self->endWMIRuntime("runtime-irq-summary");return;
         }
-        pending=self->_rxSetup.pendingMPDUs || ((summary>>8)&0x0e);
+        pending=self->_rxSetup.pendingMPDUs || self->_runtimeCE1MorePending || ((summary>>8)&0x0e);
         if(!pending)break;
         if(Ath10k::uptimeNS()-loopStart>=Ath10k::kRuntimeWorkerBudgetNS)break;
     }

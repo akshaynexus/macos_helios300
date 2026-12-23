@@ -96,9 +96,10 @@ struct ConnectionState {
     // Small maintenance state: no ConnectionState/cache temporaries on the kernel stack.
     struct RadioState {
         bool requestedPS=false,appliedPS=false,configuredPS=false,submitted=false,blocked=false,powerBlocked=false;
+        bool psTrafficSuppressed=false;
         UInt8 step=0,desiredPower=0,appliedPower=0,targetPower=0;bool targetPS=false;
         UInt8 vdevPower=0,targetDTIM=0,appliedDTIM=0;UInt16 targetBeacon=0,appliedBeacon=0;
-        UInt32 generation=0,completed=0;UInt64 sinceMs=0;
+        UInt32 generation=0,completed=0,psTrafficPackets=0;UInt64 sinceMs=0,psTrafficMs=0,psHoldoffUntilMs=0;
     } radio{};
     struct APMaintenance {
         APConfig applied{},target{};
@@ -408,11 +409,18 @@ inline void negotiateHighThroughput(ConnectionState &s){
         s.width=40;s.centerChannel=static_cast<UInt8>((s.operatingChannel+secondary)/2);}
     // Disabled SMPS is essential: zero CapInfo incorrectly advertises static SMPS.
     s.localHT=12|(ATH10K_MAX_WIDTH>=40?2:0);
+    if(s.firmwareHT&0x40)s.localHT|=0x0001; // HT_CAP_LDPC_CODING (WMI_HT_CAP_LDPC)
     if(s.firmwareHT&2)s.localHT|=0x20;
     if(ATH10K_MAX_WIDTH>=40 && (s.firmwareHT&0x800))s.localHT|=0x40;
+    if(s.firmwareHT&0x08)s.localHT|=0x0080; // HT_CAP_TX_STBC (WMI_HT_CAP_TX_STBC)
+    if(s.firmwareHT&0x10)s.localHT|=0x0100; // HT_CAP_RX_STBC_1 (WMI_HT_CAP_RX_STBC_1)
     // SGI is used only when both sides support the selected width.
     s.shortGI=(apHT&s.localHT&(s.width>=40?0x40:0x20))!=0;
-    s.peerHT=static_cast<UInt16>(apHT & ~(0x0100u|0x0300u|1u));
+    const UInt16 htStrip=static_cast<UInt16>(
+        ((s.localHT&0x0001u)?0u:0x0001u)|
+        ((s.localHT&0x0080u)?0u:0x0080u)|
+        ((s.localHT&0x0300u)?0u:0x0300u));
+    s.peerHT=static_cast<UInt16>(apHT & ~htStrip);
     s.phyReason="ht-common-capabilities";
     if(s.operatingChannel<=14)return;
     s.phyReason="ap-missing-vht-capability";if(!a.vhtPresent)return;
@@ -462,9 +470,16 @@ inline void negotiateHighThroughput(ConnectionState &s){
     s.width=vhtWidth;s.centerChannel=vhtCenter;
     s.vhtMap=commonMap;s.vhtEnabled=true;s.nss=1;
     for(UInt32 n=0;n<streams;++n)if(((commonMap>>(2*n))&3)!=3)s.nss=static_cast<UInt8>(n+1);
-    // Bound RX MPDU to 3895 and A-MPDU to 64KiB. No beamforming/STBC claims.
-    s.localVHT=(3u<<23)|(s.firmwareVHT&(1u<<5));
-    s.peerVHT=connLE32(a.vht)&~((1u<<4)|(1u<<7)|(7u<<8)|(0xfffu<<11));
+    // Advertise firmware's verified VHT PHY capabilities (max MPDU up to 11454 B
+    // inside kRXAssemblyBytes, LDPC, SGI-80, STBC, 1 MiB A-MPDU exponent,
+    // antenna pattern consistency), without claiming beamforming.
+    const UInt32 fwAmpdu=(s.firmwareVHT&(7u<<23))?(s.firmwareVHT&(7u<<23)):(3u<<23);
+    s.localVHT=fwAmpdu|(s.firmwareVHT&((3u<<0)|(1u<<4)|(1u<<5)|(1u<<7)|(7u<<8)|(3u<<28)));
+    const UInt32 vhtStrip=(0xfffu<<11)|
+        ((s.localVHT&(1u<<4))?0u:(1u<<4))|
+        ((s.localVHT&(1u<<7))?0u:(1u<<7))|
+        ((s.localVHT&(7u<<8))?0u:(7u<<8));
+    s.peerVHT=connLE32(a.vht)&~vhtStrip;
     if(s.width==80)s.shortGI=(s.localVHT&connLE32(a.vht)&(1u<<5))!=0;
     s.phyReason="vht-common-capabilities";
 }
@@ -553,6 +568,29 @@ inline UInt32 buildAPProbe(UInt8 *f,UInt32 capacity,ConnectionState &s){
     return n;
 }
 inline UInt32 radioCookie(const ConnectionState &s){return 0xa7820000u|(s.radio.generation&0xffff);}
+// Suppress 802.11 Station Power Save (and runtime PCIe ASPM/target sleep)
+// during sustained traffic bursts so battery mode keeps full 5 GHz throughput
+// and low ACK latency, re-enabling PS cleanly after 2 s of low traffic.
+static constexpr UInt64 kPSTrafficWindowMs=250;
+static constexpr UInt32 kPSTrafficBurstPackets=64;
+static constexpr UInt64 kPSTrafficHoldoffMs=2000;
+inline bool stationPowerSaveTrafficHoldoff(ConnectionState &s,UInt64 nowMs){
+    auto &r=s.radio;
+    const UInt32 total=s.rxPackets+s.txPackets;
+    if(!r.psTrafficMs || nowMs<r.psTrafficMs){
+        r.psTrafficMs=nowMs;r.psTrafficPackets=total;
+    }else{
+        const UInt32 delta=total-r.psTrafficPackets;
+        if(delta>=kPSTrafficBurstPackets){
+            r.psHoldoffUntilMs=nowMs+kPSTrafficHoldoffMs;
+            r.psTrafficMs=nowMs;r.psTrafficPackets=total;
+        }else if(nowMs-r.psTrafficMs>=kPSTrafficWindowMs){
+            r.psTrafficMs=nowMs;r.psTrafficPackets=total;
+        }
+    }
+    r.psTrafficSuppressed=r.psHoldoffUntilMs!=0 && nowMs<r.psHoldoffUntilMs;
+    return r.psTrafficSuppressed;
+}
 inline UInt32 buildRadioMaintenance(UInt8 *f,UInt32 capacity,UInt8 endpoint,const ConnectionState &s){
     const auto &r=s.radio;if(!f || capacity<256 || !endpoint || endpoint==255 || !r.step || r.step>11)return 0;
     htcZero(f,256);UInt32 n=28,cmd=0x9002;
@@ -659,6 +697,12 @@ inline UInt32 buildConnectionWMI(UInt8 *f,UInt32 capacity,UInt8 endpoint,const C
         if(s.pmf)flags|=0x08000000u;
         if(r.width>=40)flags|=0x2000;
         if(r.width==80)flags|=0x04000000;
+        const bool useLDPC=(s.htEnabled && (s.localHT&s.peerHT&0x0001u)) ||
+            (s.vhtEnabled && (s.localVHT&s.peerVHT&(1u<<4)));
+        const bool useSTBC=(s.htEnabled && (((s.localHT&0x0080u) && (s.peerHT&0x0300u)) || ((s.localHT&0x0300u) && (s.peerHT&0x0080u)))) ||
+            (s.vhtEnabled && (((s.localVHT&(1u<<7)) && (s.peerVHT&(7u<<8))) || ((s.localVHT&(7u<<8)) && (s.peerVHT&(1u<<7)))));
+        if(useSTBC)flags|=0x00008000u; // WMI_PEER_STBC
+        if(useLDPC)flags|=0x00010000u; // WMI_PEER_LDPC
         // SMPS flags have the same meaning as Linux ath10k_peer_assoc_h_ht.
         if(s.htEnabled){const UInt8 smps=s.peerSMPS!=255?s.peerSMPS:
                 ((htcReadLE16(s.ap.ht)&12)==0?1:((htcReadLE16(s.ap.ht)&12)==4?2:0));

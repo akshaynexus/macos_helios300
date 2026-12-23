@@ -30,10 +30,11 @@ struct RuntimePowerState {
         if(!write(socWakeOffset(l),kPcieSocWakeReset) || !read(rtcStateOffset(l),flush) || flush==0xffffffffu){++failures;return false;}
         asserted=false;++sleeps;return true;
     }
+    static constexpr UInt64 kRuntimeIdleSleepMs=500;
     bool idle(UInt64 now,bool permitted,UInt32 rxPackets,UInt32 txPackets,UInt32 wmiPackets){
         if(!activeMs || now<activeMs || rx!=rxPackets || tx!=txPackets || wmi!=wmiPackets){
             activeMs=now;rx=rxPackets;tx=txPackets;wmi=wmiPackets;return false;}
-        return enabled && permitted && now-activeMs>=60;
+        return enabled && permitted && now-activeMs>=kRuntimeIdleSleepMs;
     }
 };
 }

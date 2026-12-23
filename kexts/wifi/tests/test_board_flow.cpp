@@ -64,6 +64,7 @@ struct Buffer {
     void *virtualAddress() { return data.data(); }
     UInt64 length() const { return size; }
     UInt64 dmaAddress() const { return iovm; }
+    UInt64 physicalAddress() const { return iovm; }
     bool syncForDevice() {
         if(!syncOK)return false;
         ++syncOutCount;if(bounce)deviceData=data;return true;
@@ -234,6 +235,7 @@ public:
     void publishDiagnosticProperties(){++published;}
     template<class... T> void setProperty(T...){}
 #endif
+    bool armRuntimeCE1Pool();
     bool htcRepostRuntimeReceive();
     bool htcSubmitControlFrame(const UInt8 *, UInt32, bool, UInt16, UInt8 *, UInt32 &);
     bool runHTCServiceSetup();
@@ -423,6 +425,10 @@ public:
         return true;
     }
     Ath10kPCIDevice() {
+        for (UInt32 i = 0; i < Ath10k::kRuntimeCE1PoolCount; ++i) {
+            _runtimeCE1Pool[i].isAllocated = false;
+            _runtimeCE1Pool[i].iovm = 0x300000u + i * 0x1000u;
+        }
         _regs.consume = [this]() {
             auto *ring = static_cast<Ath10k::CEDescriptor32 *>(_ceSrcRings[0].virtualAddress());
             const auto &desc = ring[_regs.read];
@@ -434,6 +440,9 @@ public:
     }
     Registers _regs;
     Buffer _bmiRequestBuffer, _bmiResponseBuffer, _ceSrcRings[5], _ceDstRings[3], _htcReadyBuffer;
+    Buffer _runtimeCE1Pool[Ath10k::kRuntimeCE1PoolCount];
+    UInt8 _runtimeCE1SlotBuf[512]{};
+    bool _runtimeCE1PoolActive=false,_runtimeCE1MorePending=false;
     Ath10k::BootState _boot{};
     bool _bmiQuiesceAttempted = false, _bmiQuiesceSucceeded = false;
     std::map<UInt32, UInt8> memory;

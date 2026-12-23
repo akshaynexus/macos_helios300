@@ -40,16 +40,22 @@ public:
         if (size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0)
             return fail("invalid-size-or-alignment", kIOReturnBadArgument);
 
-        // Physical memory may live above 4 GiB. IODMACommand constrains the
-        // device-visible address to 32 bits, as required by the legacy
-        // QCA6174/QCA9377 CE descriptor format.
-        const UInt64 physicalMask = 0xffffffffffffffffULL & ~(alignment - 1ULL);
-        _descriptor = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task,
-            kIOMemoryPhysicallyContiguous | kIODirectionInOut |
-                (role == Role::Payload && ATH10K_PAYLOAD_CACHE ? kIOMapCopybackCache : kIOMapInhibitCache),
-            size,
-            physicalMask);
+        // Physical memory may live above 4 GiB. When no explicit IOMMU mapper
+        // is present, first request contiguous memory directly below 4 GiB so
+        // IODMACommand maps it without internal bounce buffers or per-packet
+        // copies. Fall back to any 64-bit physical address if low memory is
+        // unavailable; IODMACommand still satisfies the 32-bit device limit.
+        const UInt64 alignMask = ~(alignment - 1ULL);
+        const UInt32 options = kIOMemoryPhysicallyContiguous | kIODirectionInOut |
+            (role == Role::Payload && ATH10K_PAYLOAD_CACHE ? kIOMapCopybackCache : kIOMapInhibitCache);
+        if (!mapper) {
+            _descriptor = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                kernel_task, options, size, 0x00000000ffffffffULL & alignMask);
+        }
+        if (!_descriptor) {
+            _descriptor = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                kernel_task, options, size, 0xffffffffffffffffULL & alignMask);
+        }
 
         if (!_descriptor)
             return fail("contiguous-descriptor-allocation", kIOReturnNoMemory);

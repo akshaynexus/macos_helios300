@@ -13,7 +13,7 @@ static constexpr UInt8 kAMPDULimit=ATH10K_AMPDU_LIMIT,kAMSDULimit=ATH10K_AMSDU_L
 
 // Linux v6.12 QCA6174 PCI htt_rx_desc_v1 / ring32 ABI.
 static constexpr UInt32 kHTTRingEntries=2048, kHTTRxPosted=1023, kHTTRxBufferBytes=2048;
-static constexpr UInt32 kHTTRxBudget=128;
+static constexpr UInt32 kHTTRxBudget=256;
 static constexpr UInt32 kHTTRxHashSize=2048, kHTTRxHashMask=kHTTRxHashSize-1;
 static constexpr UInt32 kHTTRxDoneRetryLimit=100;
 static constexpr UInt32 kHTTSetupCookie=0xa7100044;

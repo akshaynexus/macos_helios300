@@ -54,7 +54,7 @@ public:
     bool _irqPrepared=true,_irqMessaged=true,_irqRegistered=true,_runtimeInterruptsEnabled=false;
     int _irqIndex=0;volatile UInt32 _irqObservedCount=0;
     IOFilterInterruptEventSource *_runtimeIRQ=nullptr;
-    bool _runtimeIRQAdded=false,_runtimeIRQDeferred=false;
+    bool _runtimeIRQAdded=false,_runtimeIRQDeferred=false,_runtimeCE1MorePending=false;
     volatile bool _runtimeIRQArmed=false,_runtimeIRQMaskFailed=false;
     UInt32 _runtimeIRQWorkers=0,_runtimeIRQReschedules=0,services=0;
     struct {bool active=true;} _wmiLive;

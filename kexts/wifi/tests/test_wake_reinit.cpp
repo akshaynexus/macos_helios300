@@ -111,7 +111,7 @@ public:
     Ath10k::WMIInitState _wmiEvents{},_wmiInit{};Ath10k::WMIRuntimeState _wmiLive{};
     Ath10k::WMIBootstrapState _wmi{};Ath10k::BootState _boot{};
     Ath10k::RuntimePowerState _runtimePower{};bool _runtimePowerCleanup=false,_runtimeASPM=false;
-    volatile bool _runtimeIRQArmed=false,_runtimeIRQMaskFailed=false;bool _runtimeIRQDeferred=false;UInt32 _runtimeIRQUnmaskStep=0;
+    volatile bool _runtimeIRQArmed=false,_runtimeIRQMaskFailed=false;bool _runtimeIRQDeferred=false,_runtimeCE1PoolActive=false;UInt32 _runtimeIRQUnmaskStep=0;
     UInt64 _nextRxDoneRetryMs=0;UInt32 _lastMaintenanceRxPackets=0,_lastMaintenanceTxPackets=0;bool _dataTXStalled=false;
     OSObject *_controlOwner=nullptr;
     bool _ceDiagTransferUncertain=false,_bmiTransferUncertain=false,_htcControlExchangeUncertain=false;

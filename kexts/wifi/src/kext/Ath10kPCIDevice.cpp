@@ -373,6 +373,8 @@ void Ath10kPCIDevice::stop(IOService *provider)
         _bmiRequestBuffer.release();
         _bmiResponseBuffer.release();
         _htcReadyBuffer.release();
+        for(auto &buffer:_runtimeCE1Pool)buffer.release();
+        _runtimeCE1PoolActive=false;_runtimeCE1MorePending=false;
         _htcControlBuffer.release();
         _wmiRxBuffer.release();
         _wmiTxBuffer.release();
@@ -446,6 +448,8 @@ void Ath10kPCIDevice::free()
         _bmiRequestBuffer.release();
         _bmiResponseBuffer.release();
         _htcReadyBuffer.release();
+        for(auto &buffer:_runtimeCE1Pool)buffer.release();
+        _runtimeCE1PoolActive=false;_runtimeCE1MorePending=false;
         _htcControlBuffer.release();
         _wmiRxBuffer.release();
         _wmiTxBuffer.release();
@@ -982,6 +986,8 @@ bool Ath10kPCIDevice::stopRuntimeCEIRQ()
     _runtimeInterruptsEnabled = false;
     _runtimeActive = false;
     _runtimeCE1Armed = false;
+    _runtimeCE1PoolActive = false;
+    _runtimeCE1MorePending = false;
     _runtimeStatus = ok ? "stopped" : "stop-failed";
     IOLog("Ath10kMac: Phase 3 CE/IRQ runtime STOP %s posted=%u completed=%u replenished=%u\n",
           ok ? "PASS" : "FAIL", _runtimeRxPostedCount,
@@ -1038,6 +1044,7 @@ IOReturn Ath10kPCIDevice::controlWMIRuntime(OSObject *owner, void *reason,
         return kIOReturnError;
     }
     if(!self->prepareRuntimePower()){self->endWMIRuntime("runtime-wake-lock-allocation");return kIOReturnError;}
+    self->armRuntimeCE1Pool();
     const char *irqError=self->startRuntimeWorkerIRQ();
     if(irqError){self->endWMIRuntime(irqError);return kIOReturnError;}
     self->_wmiLive.status=self->_runtimeIRQArmed?"active-msi-worker":"active-polling";
@@ -1120,7 +1127,7 @@ void Ath10kPCIDevice::wmiTimerFired(OSObject *owner,IOTimerEventSource *timer)
         }
         const char *error=self->serviceRuntime();
         if(error){self->endWMIRuntime(error);return;}
-        pending=self->_rxSetup.pendingMPDUs!=0;
+        pending=self->_rxSetup.pendingMPDUs!=0 || self->_runtimeCE1MorePending;
         if(self->_runtimeIRQArmed){
             UInt32 summary=0;
             if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
@@ -1258,6 +1265,11 @@ void Ath10kPCIDevice::publishWMIRuntimeProperties()
     setProperty("Ath10kHTTRxPoolDone",_rxSetup.rxDone,32);
     setProperty("Ath10kHTTRxPoolPosted",Ath10k::kHTTRxPosted,32);
     setProperty("Ath10kHTTRxRingDMAOwned",_rxSetup.ringOwned);
+    setProperty("Ath10kRuntimeCE1PoolActive",_runtimeCE1PoolActive);
+    if(_ceSrcRings[4].allocated()){
+        setProperty("Ath10kCE4SourceRingPhysical",(UInt64)_ceSrcRings[4].physicalAddress(),64);
+        setProperty("Ath10kCE4SourceRingDirectDMA",_ceSrcRings[4].physicalAddress()==_ceSrcRings[4].dmaAddress());
+    }
     setProperty("Ath10kRegulatoryCountry",_regulatory.country?_regulatory.country->alpha2:"invalid");
     setProperty("Ath10kRegulatoryStatus",_regulatory.status);
     setProperty("Ath10kRegulatoryIndoor",_regulatory.indoor);
@@ -2270,6 +2282,9 @@ const char *Ath10kPCIDevice::serviceHTTRx()
         OSSynchronizeIO();
         Ath10k::htcWriteLE32(static_cast<UInt8 *>(_httRxIndex.virtualAddress()),s.writeIndex);
         if(!_httRxIndex.syncForDevice())return "htt-refill-index-sync";
+        const UInt32 base=(s.writeIndex-batchRecycled)&(Ath10k::kHTTRingEntries-1);
+        for(UInt32 i=0;i<batchRecycled;++i)
+            s.addressPending[s.bufferIds[(base+i)&(Ath10k::kHTTRingEntries-1)]]=false;
         s.recycled+=batchRecycled;batchRecycled=0;
         return nullptr;
     };
@@ -2438,7 +2453,6 @@ const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced,bool &ringDirty,UI
     s.statusRead=(s.statusRead+metadataConsumed)&(Ath10k::kHTTRingEntries-1);
     for(UInt32 n=0;n<count;++n){
         Ath10k::rxSetAddress(s,ids[n],static_cast<UInt32>(_httRecycled[ids[n]].dmaAddress()));
-        s.addressPending[ids[n]]=false;
     }
     ringDirty=true;batchRecycled+=count;
     if(s.rxMode==2){if(s.pendingMPDUs<metadataConsumed)return "htt-paddr-pending-underflow";s.pendingMPDUs-=metadataConsumed;}
@@ -2761,29 +2775,92 @@ const char *Ath10kPCIDevice::serviceWMIScan(UInt64 nowMs)
     return nullptr;
 }
 
+bool Ath10kPCIDevice::armRuntimeCE1Pool()
+{
+    const UInt32 ce = Ath10k::kBMICENumToHost;
+    const UInt32 entries = Ath10k::kCEHostConfig[ce].dstEntries;
+    if (!_runtimeActive || !_runtimeCE1Armed || _runtimeCE1PoolActive ||
+        !_htcReadyBuffer.allocated() || !_ceDstRings[ce].allocated() ||
+        entries != 512 || _runtimeRxSlot >= entries || _runtimeRxNext >= entries ||
+        _runtimeRxNext != Ath10k::ceRingNext(_runtimeRxSlot, entries))
+        return false;
+    const UInt32 doorbell = Ath10k::ceBaseAddress(ce) + Ath10k::kCEDstWriteIndex;
+    UInt32 hwWrite = entries;
+    if (!_regs.read32(doorbell, hwWrite) || hwWrite != _runtimeRxNext)
+        return false;
+    if (!_ceDstRings[ce].syncFromDevice())
+        return false;
+    for (UInt32 i = 0; i < 512; ++i) _runtimeCE1SlotBuf[i] = 0xffu;
+    _runtimeCE1SlotBuf[_runtimeRxSlot] = 0;
+    auto *ring = reinterpret_cast<Ath10k::CEDescriptor32 *>(_ceDstRings[ce].virtualAddress());
+    UInt32 postSlot = _runtimeRxNext, posted = 0;
+    for (UInt32 i = 0; i < Ath10k::kRuntimeCE1PoolCount; ++i) {
+        auto &buf = _runtimeCE1Pool[i];
+        if (!buf.allocated() &&
+            !buf.allocate(Ath10k::kHTCReadyBufferBytes, 128, _dmaMapper, Ath10kDMABuffer::Role::Payload))
+            break;
+        if (!Ath10k::dmaSpan32(buf.dmaAddress(), Ath10k::kHTCReadyBufferBytes))
+            break;
+        bzero(buf.virtualAddress(), 16);
+        if (!buf.syncForDevice())
+            break;
+        auto *desc = &ring[postSlot];
+        bzero(desc, sizeof(*desc));
+        desc->address = static_cast<UInt32>(buf.dmaAddress());
+        _runtimeCE1SlotBuf[postSlot] = static_cast<UInt8>(i + 1);
+        postSlot = Ath10k::ceRingNext(postSlot, entries);
+        ++posted;
+    }
+    if (!posted) return false;
+    OSSynchronizeIO();
+    if (!_ceDstRings[ce].syncForDevice()) return false;
+    UInt32 writeback = 0xffffffffu;
+    if (!_regs.write32(doorbell, postSlot) ||
+        !_regs.read32(doorbell, writeback) || writeback != postSlot)
+        return false;
+    _runtimeRxNext = postSlot;
+    _runtimeLastCE1Write = writeback;
+    _runtimeRxPostedCount += posted;
+    _runtimeCE1PoolActive = true;
+    IOLog("Ath10kMac: CE1 runtime pool armed buffers=%u slot=%u next=%u\n",
+          posted + 1, _runtimeRxSlot, _runtimeRxNext);
+    return true;
+}
+
 const char *Ath10kPCIDevice::drainWMIRuntime()
 {
     if (!_wmiLive.active || !_runtimeActive || _dmaQuarantine)
         return "runtime-not-active";
     ++_wmiLive.polls;
+    _runtimeCE1MorePending = false;
     if (!_regs.read32(Ath10k::kQca6174RegisterLayout.fwIndicatorAddress,_boot.fwIndicator) ||
         _boot.fwIndicator==0xffffffffu) return "runtime-mmio-failed";
     if (_boot.fwIndicator&Ath10k::kFwIndicatorEventPending) {
         _boot.firmwareCrash=true;return "runtime-firmware-crash";
     }
+    const bool ce1Pool = _runtimeCE1PoolActive;
+    if (ce1Pool && (!_ceDstRings[1].allocated() || !_ceDstRings[1].syncFromDevice()))
+        return "runtime-rx-ring";
+    bool ce1Dirty = false;
     UInt32 consumed=0;
-    // Two CEs, one reusable DMA buffer each. Fair bounded drain under the gate.
+    // Fair bounded drain under the gate. CE1 uses a 64-buffer ring when armed.
     while (consumed<64) {
         bool progress=false;
         for (UInt32 ce=1;ce<=2 && consumed<64;++ce) {
+            const UInt32 entries = Ath10k::kCEHostConfig[ce].dstEntries;
             const UInt32 slot=ce==1?_runtimeRxSlot:_wmi.slot;
-            auto &buffer=ce==1?_htcReadyBuffer:_wmiRxBuffer;
-            if (!buffer.allocated() || !_ceDstRings[ce].allocated() ||
-                slot>=Ath10k::kCEHostConfig[ce].dstEntries ||
-                !_ceDstRings[ce].syncFromDevice()) return "runtime-rx-ring";
+            if (!_ceDstRings[ce].allocated() || slot>=entries) return "runtime-rx-ring";
+            if (!(ce==1 && ce1Pool) && !_ceDstRings[ce].syncFromDevice()) return "runtime-rx-ring";
             auto *ring=reinterpret_cast<Ath10k::CEDescriptor32 *>(_ceDstRings[ce].virtualAddress());
             const UInt32 bytes=ring[slot].nbytes;
             if (!bytes) continue;
+            UInt8 ce1BufIdx = 0;
+            if (ce==1 && ce1Pool) {
+                ce1BufIdx = _runtimeCE1SlotBuf[slot];
+                if (ce1BufIdx > Ath10k::kRuntimeCE1PoolCount) return "runtime-rx-ring";
+            }
+            auto &buffer = (ce==1) ? (ce1Pool && ce1BufIdx ? _runtimeCE1Pool[ce1BufIdx - 1] : _htcReadyBuffer) : _wmiRxBuffer;
+            if (!buffer.allocated()) return "runtime-rx-ring";
             _wmiLive.lastBytes=bytes;
             if (ring[slot].address!=static_cast<UInt32>(buffer.dmaAddress()) ||
                 bytes<8 || bytes>buffer.length() || !buffer.syncFromDevice())
@@ -2849,12 +2926,38 @@ const char *Ath10kPCIDevice::drainWMIRuntime()
                       _wmiEvents.diagSupportedCount,_wmiEvents.diagSupportedEntries);
             if (ce==1) {
                 ++_runtimeRxCompletedCount;_runtimeLastRxBytes=bytes;
-                if (!htcRepostRuntimeReceive()) return "runtime-ce1-repost";
+                if (ce1Pool) {
+                    ring[slot].nbytes = 0; ring[slot].flags = 0;
+                    _runtimeCE1SlotBuf[slot] = 0xffu;
+                    bzero(buffer.virtualAddress(), 16);
+                    if (!buffer.syncForDevice()) return "runtime-ce1-repost";
+                    const UInt32 postSlot = _runtimeRxNext;
+                    ring[postSlot].address = static_cast<UInt32>(buffer.dmaAddress());
+                    ring[postSlot].nbytes = 0; ring[postSlot].flags = 0;
+                    _runtimeCE1SlotBuf[postSlot] = ce1BufIdx;
+                    _runtimeRxSlot = Ath10k::ceRingNext(slot, entries);
+                    _runtimeRxNext = Ath10k::ceRingNext(postSlot, entries);
+                    ++_runtimeRxPostedCount; ++_runtimeRxReplenishedCount;
+                    ce1Dirty = true;
+                } else if (!htcRepostRuntimeReceive()) return "runtime-ce1-repost";
             } else if (!repostWMIBuffer()) return "runtime-ce2-repost";
         }
         if (!progress) break;
     }
-    if (consumed==64) ++_wmiLive.budgetHits;
+    if (ce1Dirty) {
+        OSSynchronizeIO();
+        if (!_ceDstRings[1].syncForDevice()) return "runtime-ce1-repost";
+        const UInt32 doorbell = Ath10k::ceBaseAddress(1) + Ath10k::kCEDstWriteIndex;
+        UInt32 writeback = 0xffffffffu;
+        if (!_regs.write32(doorbell, _runtimeRxNext) ||
+            !_regs.read32(doorbell, writeback) || writeback != _runtimeRxNext)
+            return "runtime-ce1-repost";
+        _runtimeLastCE1Write = writeback;
+    }
+    if (consumed==64) {
+        ++_wmiLive.budgetHits;
+        _runtimeCE1MorePending = true;
+    }
     return nullptr;
 }
 
@@ -3078,6 +3181,8 @@ void Ath10kPCIDevice::clearTargetProbeState()
     _bmiRequestBuffer.release();
     _bmiResponseBuffer.release();
     _htcReadyBuffer.release();
+    for(auto &buffer:_runtimeCE1Pool)buffer.release();
+    _runtimeCE1PoolActive=false;_runtimeCE1MorePending=false;
     _htcControlBuffer.release();
     _wmiRxBuffer.release();
         _wmiTxBuffer.release();

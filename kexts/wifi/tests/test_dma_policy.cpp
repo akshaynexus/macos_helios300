@@ -14,10 +14,13 @@ static void OSSynchronizeIO(){}
 struct IOMapper {};
 struct IOBufferMemoryDescriptor {
     inline static UInt32 options=0;inline static int live=0;
+    inline static UInt64 lastMask=0;inline static bool fail32Bit=false;
     std::vector<UInt8> data;bool prepared=false;
     explicit IOBufferMemoryDescriptor(UInt64 bytes):data(bytes,0xa5){++live;}
-    static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(int,UInt32 opts,UInt64 bytes,UInt64){
-        options=opts;return new IOBufferMemoryDescriptor(bytes);
+    static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(int,UInt32 opts,UInt64 bytes,UInt64 mask){
+        options=opts;lastMask=mask;
+        if(fail32Bit && mask<=0xffffffffULL)return nullptr;
+        return new IOBufferMemoryDescriptor(bytes);
     }
     int prepare(){prepared=true;return 0;}void complete(){assert(prepared);prepared=false;}
     void release(){assert(!prepared);--live;delete this;}
@@ -60,6 +63,12 @@ int main(){
         IODMACommand::last->device[5]=9;assert(p[5]==3);assert(b.syncFromDevice() && p[5]==9);
         b.release();assert(!IOBufferMemoryDescriptor::live && !b.allocated());
     }
+    // Prefer <4 GiB physical memory without a mapper, falling back to 64-bit if exhausted.
+    assert(IOBufferMemoryDescriptor::lastMask==(0xffffffffULL & ~127ULL));
+    IOBufferMemoryDescriptor::fail32Bit=true;
+    {Ath10kDMABuffer fb;assert(fb.allocate(2048,128,nullptr,Ath10kDMABuffer::Role::Payload));
+     assert(IOBufferMemoryDescriptor::lastMask==(0xffffffffffffffffULL & ~127ULL));fb.release();}
+    IOBufferMemoryDescriptor::fail32Bit=false;
     Ath10kDMABuffer invalid;assert(!invalid.allocate(0,128) && !invalid.allocate(100,3));
     // A 64 KiB ring returned as two IOVM-contiguous segments is accepted;
     // a hole between the segments is rejected and leaks nothing.

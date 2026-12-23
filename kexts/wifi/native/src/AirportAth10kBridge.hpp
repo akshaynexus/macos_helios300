@@ -472,8 +472,16 @@ public:
         AirportWCL::JoinRequest j=request;
         const unsigned chosen=chooseCandidate(j);
         if(chosen){memcpy(j.bssid,j.candidateBSSID[chosen],6);j.channelSpec=j.candidateSpec[chosen];}
-        describeCandidates(j,chosen);
         const Network *n=find(j.bssid);
+        if(bandPreference && !chosen && n && n->rssi()<kBandPreferDbm){
+            if(const Network *strong=findStronger5GHz(*n,nowMs)){
+                memcpy(j.bssid,strong->bssid,6);
+                j.channelSpec=widthSpec(bssWidth(*strong,reportWidth?80u:20u));
+                if(j.candidateCount){memcpy(j.candidateBSSID[0],j.bssid,6);j.candidateSpec[0]=j.channelSpec;}
+                n=strong;
+            }
+        }
+        describeCandidates(j,chosen);
         JoinPlan plan;
 #if AIRPORT_ATH10K_WPASEC
         const char *why=planJoin(j,n,plan,pmfMode);
@@ -730,19 +738,36 @@ private:
 
     // --- Join candidates -------------------------------------------------------
     // Which of WCL's candidates to join: the first (WCL's choice) unless band
-    // preference is on, the first is a 2.4 GHz BSS and another candidate of the
-    // request is a 5 GHz BSS of the same SSID heard at kBandPreferDbm or better
-    // (Apple's deployment guidance: 5 GHz preferred from about -68 dBm).
+    // preference is on, in which case:
+    //  - a 2.4 GHz first choice upgrades to the strongest 5 GHz candidate >= -68 dBm
+    //  - a 5 GHz first choice upgrades to another 5 GHz candidate >= 12 dB stronger
+    //    (e.g. a closer mesh node on the same SSID).
     unsigned chooseCandidate(const AirportWCL::JoinRequest &j) const {
         if(!bandPreference || j.candidateCount<2)return 0;
         const Network *first=find(j.candidateBSSID[0]);
-        if(!first || first->channel>14)return 0;
+        if(!first)return 0;
+        const bool firstIs5=(first->channel>14);
+        const int32_t threshold=firstIs5?(first->rssi()+12):kBandPreferDbm;
         unsigned best=0;int32_t bestRSSI=INT32_MIN;
         for(unsigned i=1;i<j.candidateCount && i<10;++i){
             const Network *n=find(j.candidateBSSID[i]);
-            if(!n || n->channel<=14 || n->rssi()<kBandPreferDbm)continue;
+            if(!n || n->channel<=14 || n->rssi()<threshold)continue;
             if(n->ssidLength!=j.ssidLength || memcmp(n->ssid,j.ssid,j.ssidLength))continue;
             if(n->rssi()>bestRSSI){best=i;bestRSSI=n->rssi();}
+        }
+        return best;
+    }
+    const Network *findStronger5GHz(const Network &weak,uint64_t nowMs) const {
+        const Network *best=nullptr;
+        const int32_t minRSSI=(weak.rssi()+15>kBandPreferDbm)?(weak.rssi()+15):kBandPreferDbm;
+        for(uint32_t i=0;i<count;++i){
+            if(nowMs>seenMs[i]+kCacheKeepMs)continue;
+            const Network &c=networks[i];
+            if(sameMAC(c.bssid,weak.bssid) || c.channel<=14)continue;
+            if(c.ssidLength!=weak.ssidLength || memcmp(c.ssid,weak.ssid,weak.ssidLength))continue;
+            if(c.privacy!=weak.privacy || c.wpa2!=weak.wpa2)continue;
+            if(c.rssi()<minRSSI)continue;
+            if(!best || c.rssi()>best->rssi())best=&c;
         }
         return best;
     }

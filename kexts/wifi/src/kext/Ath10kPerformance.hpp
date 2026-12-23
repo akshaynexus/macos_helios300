@@ -12,10 +12,11 @@
 #define ATH10K_RX_RESERVE 1
 #endif
 namespace Ath10k {
-static constexpr UInt32 kRXReserveCapacity=1024,kRXReserveLowWater=512,kRXReserveRefillBudget=256;
-static constexpr UInt32 kRXDeliveryBatchLimit=128,kOutputQueueCapacity=512;
-static constexpr UInt32 kRuntimeWorkerMaxRounds=8,kRuntimeDeferredUS=50;
-static constexpr UInt64 kRuntimeWorkerBudgetNS=500000;
+static constexpr UInt32 kRXReserveCapacity=2048,kRXReserveLowWater=1024,kRXReserveRefillBudget=512;
+static constexpr UInt32 kRXDeliveryBatchLimit=128,kOutputQueueCapacity=1024;
+static constexpr UInt32 kRuntimeWorkerMaxRounds=16,kRuntimeDeferredUS=50;
+static constexpr UInt64 kRuntimeWorkerBudgetNS=1000000;
+static constexpr UInt32 kRuntimeCE1PoolCount=63;
 struct Duration {
     UInt64 totalNS=0,maxNS=0;UInt32 count=0;
     void add(UInt64 ns){totalNS+=ns;if(ns>maxNS)maxNS=ns;++count;}

@@ -74,10 +74,15 @@ public:
         };
     }
     void deliver(unsigned ce,const std::vector<UInt8> &p) {
-        auto &buf=ce==1?_htcReadyBuffer:_wmiRxBuffer;
-        memcpy(buf.virtualAddress(),p.data(),p.size());
-        auto *ring=static_cast<Ath10k::CEDescriptor32 *>(_ceDstRings[ce].virtualAddress());
         unsigned slot=ce==1?_runtimeRxSlot:_wmi.slot;
+        auto *ring=static_cast<Ath10k::CEDescriptor32 *>(_ceDstRings[ce].virtualAddress());
+        Buffer *bufPtr=ce==1?&_htcReadyBuffer:&_wmiRxBuffer;
+        if(ce==1 && _runtimeCE1PoolActive){
+            const UInt8 idx=_runtimeCE1SlotBuf[slot];
+            assert(idx<=Ath10k::kRuntimeCE1PoolCount);
+            bufPtr=idx?_runtimeCE1Pool+(idx-1):&_htcReadyBuffer;
+        }
+        memcpy(bufPtr->virtualAddress(),p.data(),p.size());
         ring[slot].nbytes=p.size();
         if(ce==2)_regs.wmiRead=_wmi.next;
     }

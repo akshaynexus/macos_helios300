@@ -36,6 +36,7 @@ bool AirportAth10kInterface::init(AirportAth10k *provider)
     if(!session)return false;
     // airportath10k_bw=0: 20 MHz chanspecs as AirportItlwm; airportath10k_bandpref=1:
     // prefer a 5 GHz candidate of a multi-candidate join (AirportAth10kBridge.hpp).
+    session->bandPreference=true;
     uint32_t option=0;
     if(PE_parse_boot_argn("airportath10k_bw",&option,sizeof(option)))session->reportWidth=option!=0;
     if(PE_parse_boot_argn("airportath10k_bandpref",&option,sizeof(option)))session->bandPreference=option!=0;
@@ -266,6 +267,14 @@ void AirportAth10kInterface::stationMACChanged(const uint8_t *mac,bool)
     gated(OpStationMAC,copy);
 }
 uint32_t AirportAth10kInterface::sessionState() const {return session?static_cast<uint32_t>(session->state()):0;}
+uint64_t AirportAth10kInterface::linkSpeedBps() const
+{
+    if(!session || !session->associated())return 54000000ULL;
+    const auto &s=session->core_();
+    const uint64_t nss=s.nss?s.nss:1;
+    const uint64_t perStream=s.width==80?433300000ULL:(s.width==40?150000000ULL:72200000ULL);
+    return perStream*nss;
+}
 void AirportAth10kInterface::powerChanged(bool on){gated(OpPower,on?this:nullptr);}
 void AirportAth10kInterface::systemPowerChanged(bool on){gated(OpSystemPower,on?this:nullptr);}
 IOReturn AirportAth10kInterface::countryCode(apple80211_country_code_data *cd){return gated(OpCountry,cd);}
@@ -324,10 +333,25 @@ IOReturn AirportAth10kInterface::setMacAddress(mloAddrArray &addresses)
 {
     return controller?controller->setHardwareAddress(&addresses,6):kIOReturnNotReady;
 }
+static bool powerSaveLevelEnabled(uint32_t level)
+{
+    switch(level){
+    case APPLE80211_POWERSAVE_MODE_80211:
+    case APPLE80211_POWERSAVE_MODE_VENDOR:
+    case APPLE80211_POWERSAVE_MODE_MIMO_STATIC:
+    case APPLE80211_POWERSAVE_MODE_MIMO_DYNAMIC:
+    case APPLE80211_POWERSAVE_MODE_MAX_POWERSAVE:
+        return true;
+    default:
+        return false;
+    }
+}
 IOReturn AirportAth10kInterface::setPOWERSAVE(apple80211_powersave_data *pd)
 {
     if(!pd)return kIOReturnBadArgument;
-    return gated(OpPowerSave,pd->powersave_level!=APPLE80211_POWERSAVE_MODE_DISABLED?this:nullptr);
+    if(controller && !controller->isInactive())
+        controller->setProperty("AirportAth10kPowerSaveLevel",pd->powersave_level,32);
+    return gated(OpPowerSave,powerSaveLevelEnabled(pd->powersave_level)?this:nullptr);
 }
 
 // --- Queries ----------------------------------------------------------------
