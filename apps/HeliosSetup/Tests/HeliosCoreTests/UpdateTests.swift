@@ -68,9 +68,9 @@ final class UpdateTests: XCTestCase {
         let names = ["PG106.kext", "PG106FB.kext", "PG106Accel.kext"]
         let (o1, n1) = try manifests(oldABI: "1.0", newABI: "1.0", changed: names)
         let same = UpdatePlanner.plan(old: o1, new: n1, diff: ManifestDiff.between(o1, n1))
-        XCTAssertEqual(same.batches.count, 3, "same ABI: one restart each")
+        XCTAssertEqual(same.batches.count, 1, "all units apply in one ordered batch")
         XCTAssertEqual(
-            same.batches.map { $0.map(\.id) }, [["PG106.kext"], ["PG106FB.kext"], ["PG106Accel.kext"]],
+            same.batches.map { $0.map(\.id) }, [["PG106.kext", "PG106FB.kext", "PG106Accel.kext"]],
             "OpenCore first, then /Library/Extensions in manifest order")
         let (o2, n2) = try manifests(oldABI: "1.0", newABI: "2.0", changed: names)
         let abi = UpdatePlanner.plan(old: o2, new: n2, diff: ManifestDiff.between(o2, n2))
@@ -78,15 +78,15 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(abi.units.first?.kind, .opencore)
     }
 
-    func testNoRestartUnitsFormTheFirstBatchAppFirst() throws {
+    func testNoRestartUnitsComeFirstInBatchAppFirst() throws {
         let (old, new) = try manifests(
             oldABI: "1.0", newABI: "1.0",
             changed: ["install-gpu.sh", "Helios 300 Setup.app", "NVK-Pascal", "QCARomePatchRAM.kext"])
         let plan = UpdatePlanner.plan(old: old, new: new, diff: ManifestDiff.between(old, new))
         XCTAssertEqual(
             plan.batches.map { $0.map(\.id) },
-            [["Helios 300 Setup.app", "NVK-Pascal", "install-gpu.sh"], ["QCARomePatchRAM.kext"]])
-        XCTAssertEqual(UpdatePlanner.nextBatch(plan, applied: [])?.count, 3)
+            [["Helios 300 Setup.app", "NVK-Pascal", "install-gpu.sh", "QCARomePatchRAM.kext"]])
+        XCTAssertEqual(UpdatePlanner.nextBatch(plan, applied: [])?.count, 4)
         XCTAssertEqual(
             UpdatePlanner.nextBatch(plan, applied: ["Helios 300 Setup.app", "NVK-Pascal", "install-gpu.sh"])?.map(\.id),
             ["QCARomePatchRAM.kext"])

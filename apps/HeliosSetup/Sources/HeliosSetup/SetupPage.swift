@@ -12,6 +12,7 @@
         private let body = UI.stack([], spacing: 16, alignment: .width)
         private let banners = UI.stack([], spacing: 8, alignment: .width)
         private let rowsHost = UI.stack([], spacing: 12, alignment: .width)
+        private let batchActions = UI.stack([], axis: .horizontal, spacing: 8)
         private let releaseLine = UI.secondary("")
         private let (logScroll, logText) = UI.logView(height: 180)
         private var tail: LogTail?
@@ -30,8 +31,9 @@
                         [
                             UI.title("Set Up This Mac"),
                             UI.secondary(
-                                "Run Check (dry run) before installing each component. "
-                                    + "One driver change per restart; administrator access is asked at most once per session."),
+                                "Check and install components individually, or use Check All / Install All Missing "
+                                    + "to set up everything in one pass and restart once. Administrator access is asked at most once per session."
+                            ),
                         ], spacing: 4, alignment: .leading),
                     UI.stack([releaseLine, UI.spacer(), choose], axis: .horizontal, spacing: 10),
                 ], spacing: 10, alignment: .width)
@@ -44,9 +46,11 @@
                 [UI.sectionHeader("Activity Log"), UI.spacer(), copy], axis: .horizontal, spacing: 8)
             let logCard = UI.card(UI.stack([logHeader, logScroll], spacing: 10, alignment: .width))
 
+            let sectionBar = UI.stack(
+                [UI.sectionHeader("Components"), UI.spacer(), batchActions], axis: .horizontal, spacing: 8, alignment: .centerY)
             body.addArrangedSubview(header)
             body.addArrangedSubview(banners)
-            body.addArrangedSubview(UI.sectionHeader("Components"))
+            body.addArrangedSubview(sectionBar)
             body.addArrangedSubview(rowsHost)
             body.addArrangedSubview(logCard)
         }
@@ -70,9 +74,28 @@
                 ?? "No release folder selected (checklist is read-only)"
             UI.clear(banners)
             renderBanners(o)
+            renderBatchActions(o)
             UI.clear(rowsHost)
             let rowViews = o.items.map { item in row(item, o.statuses[item.id] ?? .notInstalled, o) }
             if !rowViews.isEmpty { rowsHost.addArrangedSubview(UI.groupedList(rowViews, rowPadding: 14)) }
+        }
+
+        private func renderBatchActions(_ o: Overview) {
+            UI.clear(batchActions)
+            let missing = app.engine.missingItems()
+            guard o.release.canAct, !missing.isEmpty else { return }
+            let checkAll = ActionButton.make(
+                "Check All Missing (\(missing.count))", symbol: "checkmark.circle", controlSize: .small
+            ) {
+                [weak self] in self?.runBatch(missing, action: "check")
+            }
+            let installAll = ActionButton.make(
+                "Install All Missing (\(missing.count))", symbol: "arrow.down.circle.fill", prominent: true, controlSize: .small
+            ) { [weak self] in self?.confirmInstallAll(missing) }
+            checkAll.isEnabled = !app.busy
+            installAll.isEnabled = !app.busy
+            batchActions.addArrangedSubview(checkAll)
+            batchActions.addArrangedSubview(installAll)
         }
 
         private func renderBanners(_ o: Overview) {
@@ -209,13 +232,58 @@
         // MARK: actions
 
         private func confirmInstall(_ item: SetupItem) {
-            let restart = item.reboot ? " A restart is required afterwards (one driver change per restart)." : ""
+            let restart = item.reboot ? " You can install additional components before restarting." : ""
             UI.alert(
                 "Install \(item.title)?", "The dry run passed and its output is in the Activity Log.\(restart)",
                 buttons: ["Install", "Cancel"], in: app.window
             ) { [weak self] c in
                 if c == 0 { self?.run(item, "install") }
             }
+        }
+
+        private func confirmInstallAll(_ items: [SetupItem]) {
+            let names = items.map { "• \($0.title)" }.joined(separator: "\n")
+            UI.alert(
+                "Install \(items.count) Missing Component(s)?",
+                "Each component will be checked and installed in order:\n\n\(names)\n\n"
+                    + "Administrator access is requested at most once for this session.",
+                buttons: ["Install All", "Cancel"], in: app.window
+            ) { [weak self] c in
+                if c == 0 { self?.runBatch(items, action: "install") }
+            }
+        }
+
+        private func runBatch(_ items: [SetupItem], action: String) {
+            guard !items.isEmpty, app.beginWork(in: "batch \(action)") else { return }
+            let log = logPath("batch", action)
+            try? LocalFileSystem().write(Data(), to: log)
+            let t = LogTail(path: log, view: logText)
+            tail = t
+            t.start()
+            refreshButtonsOnly()
+            let ids = items.map(\.id)
+            let needsRestart = action == "install" && items.contains(where: \.reboot)
+            background(
+                { () -> Result<[(id: String, status: Int32)], Error> in
+                    Result { try self.app.engine.performBatch(ids, action, output: log) }
+                },
+                then: { result in
+                    t.stop()
+                    self.app.endWork()
+                    switch result {
+                    case .failure(let e):
+                        UI.alert("Batch \(action) did not finish", "\(e)", in: self.app.window)
+                    case .success(let outcomes):
+                        if let bad = outcomes.first(where: { $0.status != 0 }) {
+                            UI.alert(
+                                "Stopped at \(bad.id) (exit \(bad.status))",
+                                "Review the Activity Log for details.", style: .warning, in: self.app.window)
+                        } else if needsRestart {
+                            self.app.offerRestart("Installed \(outcomes.count) component(s). Restart to load them.")
+                        }
+                    }
+                    self.app.refreshAll()
+                })
         }
 
         private func confirmUndo(_ item: SetupItem) {

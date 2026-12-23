@@ -668,27 +668,18 @@ final class RootHardeningTests: RootFixture {
         let ops = RootOps(env: env())
         XCTAssertEqual(ops.rollback(output: nil), 0)
         XCTAssertEqual(env().store.loadSystem().installed?.tag, "v0.1.2", "one record of that release is left")
-        XCTAssertEqual(ops.rollback(output: nil), 1, "one driver change per restart")
-        // the next boot
-        runner.set("/usr/sbin/sysctl -n kern.bootsessionuuid", "BOOT-B\n")
-        XCTAssertEqual(ops.rollback(output: nil), 0)
+        XCTAssertEqual(ops.rollback(output: nil), 0, "second rollback allowed in same session")
         XCTAssertEqual(env().store.loadSystem().installed?.tag, "v0.1.1", "its last record: the baseline moves back")
     }
 
-    func testRollbackRespectsTheRestartGuard() throws {
+    func testRollbackAllowedAfterOtherDriverChange() throws {
         var s = SystemState()
         s.rollbacks = [RollbackRecord(unit: "Foo.kext", fromTag: nil, toTag: "v0.1.2", date: Date())]
         s.record(
             ChangeRecord(
                 item: "gpu-fb", action: "install", bootSession: "BOOT-A", date: Date(), driverChange: true, needsRestart: true))
         try env().store.saveSystem(s)
-        XCTAssertEqual(RootOps(env: env()).rollback(output: nil), 1)
-        s.record(
-            ChangeRecord(
-                item: "update:Foo.kext", action: "update", bootSession: "BOOT-A", date: Date(), driverChange: true,
-                needsRestart: true))
-        try env().store.saveSystem(s)
-        XCTAssertEqual(RootOps(env: env()).rollback(output: nil), 0, "taking back this boot's own change")
+        XCTAssertEqual(RootOps(env: env()).rollback(output: nil), 0)
     }
 
     func testKeptCopiesAreBoundedToTheNewestReleases() throws {

@@ -11,7 +11,9 @@ let usage = """
       status [--json] [--show-ssid]        checklist + health (read-only)
       plan                                 what to do next, and whether a restart comes first
       check <step>                         the step's dry run (changes nothing)
+      check-all                            dry-run check every missing step
       install <step>                       install (needs a passing check in this boot)
+      install-all                          check and install every missing step in one pass
       undo <step>                          revert
       efi status|check|install|restore     OpenCore on the internal disk ([--source EFI-folder])
       update --check [--prereleases|--no-prereleases]
@@ -267,7 +269,21 @@ case "status":
     printStatus(engine, json: args.flags.contains("--json"), showSSID: args.flags.contains("--show-ssid"), release: release)
 case "plan": printPlan(engine, release: release)
 case "check": exit(step(engine, args.word(1), "check", release: release))
+case "check-all":
+    let missing = engine.missingItems(explicit: release)
+    if missing.isEmpty { print("Nothing missing."); exit(0) }
+    do {
+        let out = try engine.performBatch(missing.map(\.id), "check", explicit: release)
+        exit(out.first(where: { $0.status != 0 })?.status ?? 0)
+    } catch { fail("\(error)") }
 case "install": exit(step(engine, args.word(1), "install", release: release))
+case "install-all":
+    let missing = engine.missingItems(explicit: release)
+    if missing.isEmpty { print("Nothing missing."); exit(0) }
+    do {
+        let out = try engine.performBatch(missing.map(\.id), "install", explicit: release)
+        exit(out.first(where: { $0.status != 0 })?.status ?? 0)
+    } catch { fail("\(error)") }
 case "undo", "revert": exit(step(engine, args.word(1), "revert", release: release))
 case "efi":
     if let src = args.options["--source"] { engine.setEFISource(src) }

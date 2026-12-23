@@ -66,9 +66,9 @@ public enum UpdatePlanner {
                     kind: .config, artifacts: [], requiresRestart: true))
         }
         units.sort { rank($0, new) < rank($1, new) }
-        let quick = units.filter { !$0.requiresRestart }
-        let slow = units.filter(\.requiresRestart)
-        let batches = (quick.isEmpty ? [] : [quick]) + slow.map { [$0] }
+        // Apply all units in one ordered batch (no-restart first, then config, OpenCore, /Library/Extensions)
+        // so the user installs every update in one pass and restarts once at the end.
+        let batches = units.isEmpty ? [] : [units]
         return UpdatePlan(fromTag: old?.release?.tag, toTag: new.release?.tag ?? "?", units: units, batches: batches)
     }
 

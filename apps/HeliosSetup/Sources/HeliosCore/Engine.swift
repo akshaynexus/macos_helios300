@@ -251,6 +251,73 @@ public final class Engine {
         return rc
     }
 
+    /// Missing components ready to be checked or installed (skips already-installed items and mutually exclusive
+    /// group alternatives when another option in that group is already installed or pending restart).
+    public func missingItems(explicit: String? = nil) -> [SetupItem] {
+        let o = overview(explicit: explicit)
+        var satisfiedGroups = Set<String>()
+        for item in o.items {
+            if let g = item.group {
+                switch o.statuses[item.id] {
+                case .installed?, .needsRestart?: satisfiedGroups.insert(g)
+                default: break
+                }
+            }
+        }
+        var pickedGroups = Set<String>()
+        var out: [SetupItem] = []
+        for item in o.items {
+            let status = o.statuses[item.id] ?? .notInstalled
+            switch status {
+            case .notInstalled, .failed: break
+            case .installed, .needsRestart, .notAvailable: continue
+            }
+            if let g = item.group {
+                if satisfiedGroups.contains(g) || pickedGroups.contains(g) { continue }
+                let groupCandidates = o.items.filter {
+                    $0.group == g && (o.statuses[$0.id] == .notInstalled || o.statuses[$0.id]?.label == "Failed")
+                }
+                let chosen = groupCandidates.first(where: \.recommended) ?? groupCandidates.first
+                if chosen?.id != item.id { continue }
+                pickedGroups.insert(g)
+            }
+            out.append(item)
+        }
+        return out
+    }
+
+    /// Runs `check` or `install` across multiple items sequentially in one session. For `install`, each item is
+    /// automatically checked first if no passing check exists yet in this boot session. Stops on cancellation or
+    /// failure and returns the per-item exit statuses completed so far.
+    @discardableResult
+    public func performBatch(
+        _ ids: [String], _ action: String, explicit: String? = nil, output: String? = nil
+    ) throws -> [(id: String, status: Int32)] {
+        let rel = loadRelease(explicit: explicit)
+        guard rel.canAct, let sha = rel.sha256 else {
+            throw EngineError.noRelease(rel.problem ?? "choose the release folder")
+        }
+        let boot = probes().bootSession
+        var results: [(id: String, status: Int32)] = []
+        for id in ids {
+            if action == "install",
+                let item = StepPlanner.items(rel.manifest).first(where: { $0.id == id }),
+                DryRunRule.check(
+                    item, user: store.loadUser(), boot: boot, manifestSha256: sha, now: env.clock.now) != .allowed
+            {
+                let checkRc = try perform(id, "check", explicit: explicit, output: output)
+                if checkRc != 0 {
+                    results.append((id: id, status: checkRc))
+                    break
+                }
+            }
+            let rc = try perform(id, action, explicit: explicit, output: output)
+            results.append((id: id, status: rc))
+            if rc != 0 { break }
+        }
+        return results
+    }
+
     /// `helios-setup _root …` through the bootstrap, so root runs a private, checked copy of this binary.
     func rootArgv(_ command: [String], output: String?) throws -> [String] {
         guard let sha = Hashing.sha256(file: env.cliPath, fs: env.fs) else {

@@ -178,9 +178,9 @@
             UI.clear(actions)
             guard let o = offer else { return }
             actions.addArrangedSubview(
-                ActionButton.make("Install Next Step", prominent: true) { [weak self] in self?.apply(all: false) })
-            actions.addArrangedSubview(
-                ActionButton.make("Update All") { [weak self] in self?.apply(all: true) })
+                ActionButton.make("Install All Updates", symbol: "arrow.down.circle.fill", prominent: true) { [weak self] in
+                    self?.apply(all: true)
+                })
             actions.addArrangedSubview(
                 ActionButton.make("Remind Tomorrow") { [weak self] in
                     self?.editUser { $0.remindLaterUntil = Date().addingTimeInterval(86_400) }

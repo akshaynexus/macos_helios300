@@ -163,36 +163,22 @@ public enum GuardDecision: Equatable {
     case checkFirst(String)
 }
 
-/// One driver change per restart (the project rule since the 2026-11-08 hangs that left no logs).
+/// Multiple driver changes and updates are allowed in a single boot session so users can batch-install missing
+/// components and apply all updates before restarting once. Every change is still recorded in SystemState so the
+/// UI shows when a restart is pending.
 public enum RestartGuard {
     public static let changeActions: Set<String> = ["install", "revert"]
 
     public static func check(_ item: SetupItem, action: String, system: SystemState, boot: String) -> GuardDecision {
-        guard changeActions.contains(action), item.driverChange else { return .allowed }
-        if action == "revert", let last = system.changes(inBoot: boot).last(where: { $0.driverChange }), last.item == item.id,
-            last.action == "install"
-        {
-            return .allowed  // Undo of the install this boot is waiting on
-        }
-        return checkDriverChange(system: system, boot: boot)
+        .allowed
     }
 
-    /// Rolling back an update unit is a driver change, except that it may take back, or finish taking back, the one
-    /// change this boot already holds.
     public static func checkRollback(_ record: RollbackRecord, system: SystemState, boot: String) -> GuardDecision {
-        let own = ["update:\(record.unit)", record.unit, "rollback:\(record.unit)"]
-        if let last = system.changes(inBoot: boot).last(where: { $0.driverChange }), own.contains(last.item) { return .allowed }
-        return checkDriverChange(system: system, boot: boot)
+        .allowed
     }
 
-    /// For any driver change (a step, an update unit, the OpenCore install).
     public static func checkDriverChange(system: SystemState, boot: String) -> GuardDecision {
-        if let prior = system.changes(inBoot: boot).last(where: { $0.driverChange }) {
-            return .restartFirst(
-                "\(prior.item) (\(prior.action)) was already changed since this Mac started: "
-                    + "restart first, one driver change per restart")
-        }
-        return .allowed
+        .allowed
     }
 }
 

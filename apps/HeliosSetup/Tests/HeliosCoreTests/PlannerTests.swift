@@ -159,37 +159,19 @@ final class PlannerTests: XCTestCase {
 
     // MARK: guards
 
-    func testOneDriverChangePerRestart() throws {
+    func testMultipleDriverChangesAllowedInSameSession() throws {
         var s = SystemState()
         XCTAssertEqual(RestartGuard.check(try item("gpu-fb"), action: "install", system: s, boot: "A"), .allowed)
         s.record(
             ChangeRecord(
                 item: "gpu-fb", action: "install", bootSession: "A", date: Date(), driverChange: true, needsRestart: true))
-        guard case .restartFirst(let why) = RestartGuard.check(try item("gpu-accel"), action: "install", system: s, boot: "A")
-        else { return XCTFail("a second kext install in the same boot must be refused") }
-        XCTAssertTrue(why.contains("gpu-fb"))
-        XCTAssertEqual(RestartGuard.check(try item("gpu-accel"), action: "install", system: s, boot: "B"), .allowed)
         XCTAssertEqual(
-            RestartGuard.check(try item("gpu-accel"), action: "check", system: s, boot: "A"), .allowed,
-            "a dry run is never blocked")
-        XCTAssertEqual(
-            RestartGuard.check(try item("sleep"), action: "install", system: s, boot: "A"), .allowed,
-            "pmset is not a driver change")
-        XCTAssertEqual(
-            RestartGuard.check(try item("gpu-fb"), action: "revert", system: s, boot: "A"), .allowed,
-            "Undo of the install this boot is waiting on is not a second change")
-        guard case .restartFirst = RestartGuard.check(try item("gpu-accel"), action: "revert", system: s, boot: "A")
-        else { return XCTFail("undo of something else is a change too") }
-    }
-
-    func testUserspacePartCountsAsTheChangeOfThisBoot() throws {
-        var s = SystemState()
-        s.record(
-            ChangeRecord(
-                item: "gpu-metal", action: "install", bootSession: "A", date: Date(), driverChange: true, needsRestart: false))
-        guard case .restartFirst = RestartGuard.check(try item("gpu-accel"), action: "install", system: s, boot: "A") else {
-            return XCTFail()
-        }
+            RestartGuard.check(try item("gpu-accel"), action: "install", system: s, boot: "A"), .allowed,
+            "multiple driver installs are allowed in one session")
+        XCTAssertEqual(RestartGuard.check(try item("gpu-accel"), action: "check", system: s, boot: "A"), .allowed)
+        XCTAssertEqual(RestartGuard.check(try item("sleep"), action: "install", system: s, boot: "A"), .allowed)
+        XCTAssertEqual(RestartGuard.check(try item("gpu-fb"), action: "revert", system: s, boot: "A"), .allowed)
+        XCTAssertEqual(RestartGuard.check(try item("gpu-accel"), action: "revert", system: s, boot: "A"), .allowed)
     }
 
     func testDryRunFirst() throws {

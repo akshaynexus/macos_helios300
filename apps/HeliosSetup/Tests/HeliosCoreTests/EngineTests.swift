@@ -122,8 +122,9 @@ final class EngineTests: RootFixture {
         XCTAssertEqual(s.changes.map(\.item), ["gpu-fb"])
         XCTAssertNil(s.installed, "a dry-run manifest is never adopted as the installed release")
         let before = runner.streamed.count
-        XCTAssertEqual(ops.step("gpu-accel", "install", releaseDir: rel, efiSource: nil, output: nil), 1)
-        XCTAssertEqual(runner.streamed.count, before, "refused before anything ran")
+        XCTAssertEqual(ops.step("gpu-accel", "install", releaseDir: rel, efiSource: nil, output: nil), 0)
+        XCTAssertEqual(runner.streamed.count, before + 1, "subsequent driver install allowed in same boot")
+        XCTAssertEqual(env().store.loadSystem().changes.map(\.item), ["gpu-fb", "gpu-accel"])
         XCTAssertEqual(ops.step("gpu-accel", "check", releaseDir: rel, efiSource: nil, output: nil), 0, "a dry run is fine")
     }
 
@@ -226,7 +227,7 @@ final class EngineTests: RootFixture {
         XCTAssertEqual(ops.rollback(output: nil), 1, "nothing left to roll back")
     }
 
-    func testUpdateRefusesASecondDriverChangeInTheSameBoot() throws {
+    func testUpdateAllowedAfterAnotherDriverChangeInSameBoot() throws {
         espWithOldFoo()
         let (m, raw) = try fooRelease(version: "0.1.2", payload: "foo-new")
         var s = SystemState()
@@ -239,9 +240,9 @@ final class EngineTests: RootFixture {
         XCTAssertEqual(
             RootOps(env: env()).updateApply(
                 staged: staged.dir, sha: staged.manifestSha256, baselineSha: "none", baselineDir: nil, appPath: nil, output: nil),
-            1)
+            0)
         XCTAssertEqual(
-            try String(contentsOfFile: "\(t)/esp/EFI/OC/Kexts/Foo.kext/Contents/MacOS/Foo", encoding: .utf8), "foo-old")
+            try String(contentsOfFile: "\(t)/esp/EFI/OC/Kexts/Foo.kext/Contents/MacOS/Foo", encoding: .utf8), "foo-new")
     }
 
     func testNoNewerReleaseIsNil() throws {
