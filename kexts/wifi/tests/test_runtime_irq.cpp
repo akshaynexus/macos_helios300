@@ -24,6 +24,7 @@ static void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *p,IOInterruptState s
 namespace Ath10k {
 constexpr UInt32 kCEHostIS=0x30,kCEHostIE=0x2c,kCEHostInterruptMask=0x1f,kCEHostCopyCompleteMask=1;
 static UInt32 ceBaseAddress(UInt32 id){return kQca6174RegisterLayout.ce0BaseAddress+0x400*id;}
+UInt64 uptimeNS(){return 0;}
 }
 struct IOInterruptEventSource {virtual ~IOInterruptEventSource()=default;};
 struct IOFilterInterruptEventSource:IOInterruptEventSource {
@@ -32,7 +33,7 @@ struct IOFilterInterruptEventSource:IOInterruptEventSource {
     template<class... T>static IOFilterInterruptEventSource *filterInterruptEventSource(T...){return allocationFail?nullptr:new IOFilterInterruptEventSource;}
     void disable(){enabled=false;}void enable(){enabled=true;}void release(){delete this;}
 };
-struct Timer {unsigned armed=0;bool fail=false;int setTimeoutMS(unsigned n){assert(n==1);armed=n;return fail?1:0;}};
+struct Timer {unsigned armed=0;bool fail=false;int setTimeoutMS(unsigned n){assert(n==1);armed=n;return fail?1:0;}int setTimeoutUS(unsigned n){assert(n==Ath10k::kRuntimeDeferredUS);armed=n;return fail?1:0;}};
 struct WorkLoop {bool fail=false;int addEventSource(IOInterruptEventSource *){return fail?1:0;}};
 struct PCI {
     bool fail=false,configFail=false;UInt16 command=0x407;UInt32 unregisters=0;
@@ -132,7 +133,7 @@ int main(){
     assert(d.services==1 && d._regs.words[enable]!=0 && d._runtimeIRQWorkers==1);
     d._rxSetup.pendingMPDUs=65;assert(Ath10kPCIDevice::runtimeIRQFilter(&d,d._runtimeIRQ));
     Ath10kPCIDevice::runtimeIRQAction(&d,d._runtimeIRQ,1);
-    assert(d.services==2 && d._runtimeIRQDeferred && d.timer.armed==1 && d._regs.words[enable]==0);
+    assert(d.services==1+Ath10k::kRuntimeWorkerMaxRounds && d._runtimeIRQDeferred && d.timer.armed==Ath10k::kRuntimeDeferredUS && d._regs.words[enable]==0);
     d._rxSetup.pendingMPDUs=0;d._regs.words[l.ceWrapperBaseAddress]=0x200;
     Ath10kPCIDevice::runtimeIRQAction(&d,d._runtimeIRQ,1);
     assert(d._runtimeIRQDeferred && d._runtimeIRQReschedules==2); // CE arrived during drain

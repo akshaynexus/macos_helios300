@@ -241,24 +241,31 @@ void Ath10kPCIDevice::runtimeIRQAction(OSObject *owner,IOInterruptEventSource *s
     if(!self || source!=self->_runtimeIRQ || !self->_wmiLive.active || !self->_runtimeIRQArmed || self->powerIOBlocked())return;
     ++self->_runtimeIRQWorkers;
     if(self->_runtimeIRQMaskFailed){self->endWMIRuntime("runtime-irq-mask");return;}
-    for(UInt32 ce=1;ce<=3;++ce)
-        if(!self->_regs.write32(Ath10k::ceBaseAddress(ce)+Ath10k::kCEHostIS,Ath10k::kCEHostInterruptMask)){
-            self->endWMIRuntime("runtime-irq-ack");return;
+    const UInt64 loopStart=Ath10k::uptimeNS();
+    bool pending=false;
+    for(UInt32 round=0;round<Ath10k::kRuntimeWorkerMaxRounds;++round){
+        for(UInt32 ce=1;ce<=3;++ce)
+            if(!self->_regs.write32(Ath10k::ceBaseAddress(ce)+Ath10k::kCEHostIS,Ath10k::kCEHostInterruptMask)){
+                self->endWMIRuntime("runtime-irq-ack");return;
+            }
+        const char *error=self->serviceRuntime();
+        if(error){self->endWMIRuntime(error);return;}
+        UInt32 summary=0;
+        if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
+            self->endWMIRuntime("runtime-irq-summary");return;
         }
-    const char *error=self->serviceRuntime();
-    if(error){self->endWMIRuntime(error);return;}
-    UInt32 summary=0;
-    if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
-        self->endWMIRuntime("runtime-irq-summary");return;
+        pending=self->_rxSetup.pendingMPDUs || ((summary>>8)&0x0e);
+        if(!pending)break;
+        if(Ath10k::uptimeNS()-loopStart>=Ath10k::kRuntimeWorkerBudgetNS)break;
     }
-    // Recheck after processing to close the MSI lost-wakeup window. Defer
-    // remaining work to the next bounded timer action (yield to output).
-    self->_runtimeIRQDeferred=self->_rxSetup.pendingMPDUs || ((summary>>8)&0x0e);
+    // Recheck after bounded NAPI burst to close the MSI lost-wakeup window.
+    // Defer remaining work to a short timer action (yield briefly to output).
+    self->_runtimeIRQDeferred=pending;
     if(self->_runtimeIRQDeferred){
         ++self->_runtimeIRQReschedules;
-        if(self->_wmiTimer->setTimeoutMS(1)!=kIOReturnSuccess){self->endWMIRuntime("runtime-timer-failed");return;}
+        if(self->_wmiTimer->setTimeoutUS(Ath10k::kRuntimeDeferredUS)!=kIOReturnSuccess){self->endWMIRuntime("runtime-timer-failed");return;}
     }else if(!self->unmaskRuntimeWorkerIRQ()){self->endWMIRuntime("runtime-irq-unmask");return;}
-    bool asleep=false;error=self->idleRuntimePower(self->_runtimeIRQDeferred,asleep);
+    bool asleep=false;const char *error=self->idleRuntimePower(self->_runtimeIRQDeferred,asleep);
     if(error)self->endWMIRuntime(error);
 }
 
@@ -282,17 +289,34 @@ bool Ath10kPCIDevice::prepareRXReserve()
 void Ath10kPCIDevice::refillRXReserve()
 {
     if(!_rxReserveLock)return;
-    for(UInt32 i=0;i<Ath10k::kRXReserveRefillBudget;++i){
-        IOSimpleLockLock(_rxReserveLock);const bool full=_rxReserveCount==Ath10k::kRXReserveCapacity;
-        IOSimpleLockUnlock(_rxReserveLock);if(full)break;
-        mbuf_t packet=allocatePacket(Ath10k::kEthernetFrameMax);
-        if(!packet || mbuf_next(packet) || mbuf_len(packet)<Ath10k::kEthernetFrameMax){
-            if(packet)freePacket(packet);
-            IOSimpleLockLock(_rxReserveLock);++_perf.reserveFailures;IOSimpleLockUnlock(_rxReserveLock);break;
-        }
+    UInt32 remaining=Ath10k::kRXReserveRefillBudget;
+    while(remaining){
         IOSimpleLockLock(_rxReserveLock);
-        _rxReserve[_rxReserveCount++]=packet;++_perf.reserveRefills;
+        const UInt32 space=Ath10k::kRXReserveCapacity-_rxReserveCount;
         IOSimpleLockUnlock(_rxReserveLock);
+        if(!space)break;
+        UInt32 batch=space<remaining?space:remaining;
+        if(batch>32)batch=32;
+        mbuf_t staged[32]{};UInt32 got=0;bool failed=false;
+        for(UInt32 i=0;i<batch;++i){
+            mbuf_t packet=allocatePacket(Ath10k::kEthernetFrameMax);
+            if(!packet || mbuf_next(packet) || mbuf_len(packet)<Ath10k::kEthernetFrameMax){
+                if(packet)freePacket(packet);
+                failed=true;break;
+            }
+            staged[got++]=packet;
+        }
+        UInt32 overflow=0;
+        IOSimpleLockLock(_rxReserveLock);
+        if(failed)++_perf.reserveFailures;
+        for(UInt32 i=0;i<got;++i){
+            if(_rxReserveCount<Ath10k::kRXReserveCapacity){_rxReserve[_rxReserveCount++]=staged[i];++_perf.reserveRefills;}
+            else staged[overflow++]=staged[i];
+        }
+        IOSimpleLockUnlock(_rxReserveLock);
+        for(UInt32 i=0;i<overflow;++i)freePacket(staged[i]);
+        if(failed || !got)break;
+        remaining-=got;
     }
 }
 void Ath10kPCIDevice::rxReserveTimerFired(OSObject *owner,IOTimerEventSource *timer)

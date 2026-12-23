@@ -24,18 +24,19 @@ int main(){
         assert(!Ath10k::wmiReadLE32(static_cast<UInt8 *>(d._httRecycled[id].virtualAddress())+4));
         assert(Ath10k::wmiReadLE32(static_cast<UInt8 *>(d._httRxIndex.virtualAddress()))==((1024+i)&2047));
     }
-    // More than one batch: 64+64+2, no starvation/unbounded drain.
-    for(unsigned i=0;i<130;++i)completeBuffer(d,d._rxSetup.bufferIds[(d._rxSetup.readIndex+i)&2047]);
-    d.deliver(1,indication(130));d.tick(24900);
-    assert(d._rxSetup.recycled==2264 && d._rxSetup.pendingMPDUs==66 && d._rxSetup.batchMax==64);
+    // More than one batch: 128+72, no starvation/unbounded drain.
+    constexpr unsigned budget=Ath10k::kHTTRxBudget;
+    constexpr unsigned total=budget+72;
+    for(unsigned i=0;i<total;++i)completeBuffer(d,d._rxSetup.bufferIds[(d._rxSetup.readIndex+i)&2047]);
+    d.deliver(1,indication(static_cast<UInt8>(total)));d.tick(24900);
+    assert(d._rxSetup.recycled==2200+budget && d._rxSetup.pendingMPDUs==72 && d._rxSetup.batchMax==budget);
     assert(d._rxSetup.budgetHits==1 && d._wmiLive.pollIntervalMs==1);
-    d.tick(24901);assert(d._rxSetup.recycled==2328 && d._rxSetup.pendingMPDUs==2);
-    d.tick(24902);assert(d._rxSetup.recycled==2330 && !d._rxSetup.pendingMPDUs);
+    d.tick(24901);assert(d._rxSetup.recycled==2200+total && !d._rxSetup.pendingMPDUs);
     // Two MSDUs belonging to one MPDU; both buffers returned only after LAST.
     UInt32 id=d._rxSetup.bufferIds[d._rxSetup.readIndex];completeBuffer(d,id,false);
     UInt32 second=d._rxSetup.bufferIds[(d._rxSetup.readIndex+1)&2047];completeBuffer(d,second);
     d.deliver(1,indication());d.tick(25000);
-    assert(d._wmiLive.active && d._rxSetup.recycled==2332 && !d._rxSetup.pendingMPDUs);
+    assert(d._wmiLive.active && d._rxSetup.recycled==2200+total+2 && !d._rxSetup.pendingMPDUs);
     d.releaseWMIRuntime();
     SetupDriver premature;premature.run();premature.deliver(1,indication());premature.tick(1300);
     assert(premature._wmiLive.active && !premature.resets && !premature._rxSetup.recycled);

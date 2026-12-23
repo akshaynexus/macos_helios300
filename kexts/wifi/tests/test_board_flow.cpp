@@ -252,7 +252,7 @@ public:
     const char *serviceRxSetup(UInt64 nowMs);
     const char *sampleHTTRxPool();
     const char *serviceHTTRx();
-    const char *serviceHTTRxOne(bool &);
+    const char *serviceHTTRxOne(bool &, bool &, UInt32 &);
     Ath10k::RxSetupState _rxSetup{};
     void *_controlOwner=nullptr;
     Ath10k::ConnectionState _connection{};

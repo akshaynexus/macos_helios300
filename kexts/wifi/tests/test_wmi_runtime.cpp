@@ -61,7 +61,7 @@ int main() {
     d._regs.wmiPost=[&](){d.deliver(2,diagPacket());};
     d.deliver(2,diagPacket());
     for(unsigned i=0;i<5;++i)assert(!d.drainWMIRuntime());
-    assert(d._wmiLive.budgetHits==5 && d._wmiEvents.diagCount==160);
+    assert(d._wmiLive.budgetHits==5 && d._wmiEvents.diagCount==320);
     d._regs.wmiPost=nullptr;
     assert(!d.drainWMIRuntime());
     d.releaseWMIRuntime();

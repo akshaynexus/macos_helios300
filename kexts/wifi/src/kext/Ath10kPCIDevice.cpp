@@ -1107,30 +1107,44 @@ void Ath10kPCIDevice::wmiTimerFired(OSObject *owner,IOTimerEventSource *timer)
         if(self->_runtimeIRQMaskFailed || !self->maskRuntimeWorkerIRQ()){
             self->endWMIRuntime("runtime-irq-mask");return;
         }
-        for(UInt32 ce=1;ce<=3;++ce)
-            if(!self->_regs.write32(Ath10k::ceBaseAddress(ce)+Ath10k::kCEHostIS,Ath10k::kCEHostInterruptMask)){
-                self->endWMIRuntime("runtime-irq-ack");return;
-            }
     }
-    const char *error=self->serviceRuntime();
-    if(error){self->endWMIRuntime(error);return;}
-    bool pending=self->_rxSetup.pendingMPDUs!=0;
-    if(self->_runtimeIRQArmed){
-        UInt32 summary=0;
-        if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
-            self->endWMIRuntime("runtime-irq-summary");return;
+    const UInt64 loopStart=Ath10k::uptimeNS();
+    bool pending=false;
+    const UInt32 maxRounds=self->_runtimeIRQArmed?Ath10k::kRuntimeWorkerMaxRounds:1u;
+    for(UInt32 round=0;round<maxRounds;++round){
+        if(self->_runtimeIRQArmed){
+            for(UInt32 ce=1;ce<=3;++ce)
+                if(!self->_regs.write32(Ath10k::ceBaseAddress(ce)+Ath10k::kCEHostIS,Ath10k::kCEHostInterruptMask)){
+                    self->endWMIRuntime("runtime-irq-ack");return;
+                }
         }
-        pending|=((summary>>8)&0x0e)!=0;
+        const char *error=self->serviceRuntime();
+        if(error){self->endWMIRuntime(error);return;}
+        pending=self->_rxSetup.pendingMPDUs!=0;
+        if(self->_runtimeIRQArmed){
+            UInt32 summary=0;
+            if(!self->_regs.read32(Ath10k::kQca6174RegisterLayout.ceWrapperBaseAddress,summary)){
+                self->endWMIRuntime("runtime-irq-summary");return;
+            }
+            pending|=((summary>>8)&0x0e)!=0;
+        }
+        if(!pending || !self->_runtimeIRQArmed)break;
+        if(Ath10k::uptimeNS()-loopStart>=Ath10k::kRuntimeWorkerBudgetNS)break;
+    }
+    if(self->_runtimeIRQArmed){
         self->_runtimeIRQDeferred=pending;
         if(!pending && !self->unmaskRuntimeWorkerIRQ()){
             self->endWMIRuntime("runtime-irq-unmask");return;
         }
     }
-    bool asleep=false;error=self->idleRuntimePower(pending,asleep);
+    bool asleep=false;const char *error=self->idleRuntimePower(pending,asleep);
     if(error){self->endWMIRuntime(error);return;}
     self->_wmiLive.pollIntervalMs=asleep?100:(pending?1:
         (self->_connection.stage==Ath10k::LinkStage::Connected && !self->_runtimeIRQArmed?1:10));
-    if(timer->setTimeoutMS(self->_wmiLive.pollIntervalMs)!=kIOReturnSuccess)self->endWMIRuntime("runtime-timer-failed");
+    const IOReturn armResult=(pending && self->_runtimeIRQArmed)?
+        timer->setTimeoutUS(Ath10k::kRuntimeDeferredUS):
+        timer->setTimeoutMS(self->_wmiLive.pollIntervalMs);
+    if(armResult!=kIOReturnSuccess)self->endWMIRuntime("runtime-timer-failed");
 }
 
 void Ath10kPCIDevice::endWMIRuntime(const char *reason)
@@ -2187,7 +2201,7 @@ const char *Ath10kPCIDevice::serviceRxSetup(UInt64 nowMs)
             bzero(pool,static_cast<size_t>(poolBytes));
             for(UInt32 i=0;i<Ath10k::kHTTRxPosted;++i){
                 s.bufferIds[i]=static_cast<UInt16>(i);
-                s.addresses[i]=static_cast<UInt32>(_httRxPool.dmaAddress()+UInt64(i)*Ath10k::kHTTRxBufferBytes);
+                Ath10k::rxSetAddress(s,i,static_cast<UInt32>(_httRxPool.dmaAddress()+UInt64(i)*Ath10k::kHTTRxBufferBytes));
             }
             for(UInt32 i=0;i<Ath10k::kHTTRxPosted;++i)
                 Ath10k::htcWriteLE32(ring+4*i,static_cast<UInt32>(_httRxPool.dmaAddress()+UInt64(i)*Ath10k::kHTTRxBufferBytes));
@@ -2247,12 +2261,22 @@ const char *Ath10kPCIDevice::serviceRxSetup(UInt64 nowMs)
 
 const char *Ath10kPCIDevice::serviceHTTRx()
 {
-    auto &s=_rxSetup;UInt32 processed=0;bool poolSynced=false;
+    auto &s=_rxSetup;UInt32 processed=0,batchRecycled=0;bool poolSynced=false,ringDirty=false;
     bool waitingForDone=false;
+    auto flushRxRing=[&]()->const char *{
+        if(!ringDirty)return nullptr;
+        ringDirty=false;
+        if(!_httRxRing.syncForDevice())return "htt-refill-ring-sync";
+        OSSynchronizeIO();
+        Ath10k::htcWriteLE32(static_cast<UInt8 *>(_httRxIndex.virtualAddress()),s.writeIndex);
+        if(!_httRxIndex.syncForDevice())return "htt-refill-index-sync";
+        s.recycled+=batchRecycled;batchRecycled=0;
+        return nullptr;
+    };
     if(s.pendingMPDUs>s.pendingHigh)s.pendingHigh=s.pendingMPDUs;
     if(s.pendingMPDUs)++s.batchCalls;
     while(s.pendingMPDUs && processed<Ath10k::kHTTRxBudget){
-        const char *error=serviceHTTRxOne(poolSynced);
+        const char *error=serviceHTTRxOne(poolSynced,ringDirty,batchRecycled);
         if(error){
             // Missing DONE is not proof of completed DMA. Keep ownership and
             // indices unchanged, retry on the next tick, but stop safely if
@@ -2265,6 +2289,7 @@ const char *Ath10kPCIDevice::serviceHTTRx()
         s.rxDoneConsecutiveWaits=0;
         ++processed;
     }
+    if(const char *flushError=flushRxRing())return flushError;
     if(processed>s.batchMax)s.batchMax=processed;
     if(s.pendingMPDUs && processed==Ath10k::kHTTRxBudget)++s.budgetHits;
     if(waitingForDone){
@@ -2280,7 +2305,7 @@ const char *Ath10kPCIDevice::serviceHTTRx()
     return nullptr;
 }
 
-const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced)
+const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced,bool &ringDirty,UInt32 &batchRecycled)
 {
     auto &s=_rxSetup;
     if(!s.pendingMPDUs)return nullptr;
@@ -2293,11 +2318,10 @@ const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced)
     // on the IOService. Never place an aggregate-sized array on the kernel
     // stack, even though the ring itself has 1023 posted entries.
     static constexpr UInt32 kServiceBuffers=256;
-    UInt16 ids[kServiceBuffers]{};
-    UInt16 lengths[kServiceBuffers]{},peers[kServiceBuffers]{};
-    UInt8 statuses[kServiceBuffers]{},chainCounts[kServiceBuffers]{};
+    UInt16 ids[kServiceBuffers];
+    UInt16 lengths[kServiceBuffers],peers[kServiceBuffers];
+    UInt8 statuses[kServiceBuffers],chainCounts[kServiceBuffers];
     UInt32 count=0,logical=0,metadataConsumed=0;bool last=false,splitMPDU=false;
-    bzero(_rxServiceData,sizeof(_rxServiceData));
     auto bufferData=[&](UInt16 id)->const UInt8 *{
         for(UInt32 i=0;i<count;++i)if(ids[i]==id && _rxServiceData[i])return _rxServiceData[i];
         if(_httRecycled[id].allocated()){
@@ -2398,7 +2422,9 @@ const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced)
         auto &buffer=_httRecycled[ids[n]];
         if(!buffer.allocated() && !buffer.allocate(Ath10k::kHTTRxBufferBytes,128,_dmaMapper,Ath10kDMABuffer::Role::Payload))return "htt-refill-allocation";
         if(!Ath10k::dmaSpan32(buffer.dmaAddress(),Ath10k::kHTTRxBufferBytes))return "htt-refill-address";
-        bzero(buffer.virtualAddress(),Ath10k::kHTTRxBufferBytes);
+        // Clear only the 320-byte HTT RX descriptor header (covers attention/msdu_end/mpdu_start/rx_hdr_status);
+        // firmware overwrites the payload up to the indicated length and never relies on zeroed payload tail.
+        bzero(buffer.virtualAddress(),320);
         if(!buffer.syncForDevice())return "htt-refill-buffer-sync";
     }
     auto *ring=static_cast<UInt8 *>(_httRxRing.virtualAddress());
@@ -2407,18 +2433,14 @@ const char *Ath10kPCIDevice::serviceHTTRxOne(bool &poolSynced)
         Ath10k::htcWriteLE32(ring+4*slot,static_cast<UInt32>(_httRecycled[ids[n]].dmaAddress()));
         s.bufferIds[slot]=ids[n];
     }
-    if(!_httRxRing.syncForDevice())return "htt-refill-ring-sync";
-    OSSynchronizeIO();
     const UInt32 next=(s.writeIndex+count)&(Ath10k::kHTTRingEntries-1);
-    Ath10k::htcWriteLE32(static_cast<UInt8 *>(_httRxIndex.virtualAddress()),next);
-    if(!_httRxIndex.syncForDevice())return "htt-refill-index-sync";
     s.writeIndex=next;s.readIndex=(s.readIndex+count)&(Ath10k::kHTTRingEntries-1);
     s.statusRead=(s.statusRead+metadataConsumed)&(Ath10k::kHTTRingEntries-1);
     for(UInt32 n=0;n<count;++n){
-        s.addresses[ids[n]]=static_cast<UInt32>(_httRecycled[ids[n]].dmaAddress());
+        Ath10k::rxSetAddress(s,ids[n],static_cast<UInt32>(_httRecycled[ids[n]].dmaAddress()));
         s.addressPending[ids[n]]=false;
     }
-    s.recycled+=count;
+    ringDirty=true;batchRecycled+=count;
     if(s.rxMode==2){if(s.pendingMPDUs<metadataConsumed)return "htt-paddr-pending-underflow";s.pendingMPDUs-=metadataConsumed;}
     else {if(!s.pendingMPDUs)return "htt-rx-pending-underflow";--s.pendingMPDUs;}
     if(_connection.stage!=Ath10k::LinkStage::Connected)++s.discardedMPDUs;
@@ -2751,9 +2773,9 @@ const char *Ath10kPCIDevice::drainWMIRuntime()
     }
     UInt32 consumed=0;
     // Two CEs, one reusable DMA buffer each. Fair bounded drain under the gate.
-    while (consumed<32) {
+    while (consumed<64) {
         bool progress=false;
-        for (UInt32 ce=1;ce<=2 && consumed<32;++ce) {
+        for (UInt32 ce=1;ce<=2 && consumed<64;++ce) {
             const UInt32 slot=ce==1?_runtimeRxSlot:_wmi.slot;
             auto &buffer=ce==1?_htcReadyBuffer:_wmiRxBuffer;
             if (!buffer.allocated() || !_ceDstRings[ce].allocated() ||
@@ -2832,7 +2854,7 @@ const char *Ath10kPCIDevice::drainWMIRuntime()
         }
         if (!progress) break;
     }
-    if (consumed==32) ++_wmiLive.budgetHits;
+    if (consumed==64) ++_wmiLive.budgetHits;
     return nullptr;
 }
 

@@ -100,6 +100,28 @@ int main(){
         assert(!bad.count && bad.malformed==1);
         UInt32 total=0;for(auto count:bad.rejects)total+=count;assert(total==bad.malformed);
     }
+    { // 5 GHz APs (e.g. TP-Link Deco on ch 44) may also include DS Parameter Set (id=3)
+      // with the 5 GHz channel alongside HT Operation; accept matching channels, reject invalid/conflicting ones.
+        auto frame=beacon({'D','e','c','o'},44);
+        frame[44]=44; // DS Parameter Set = 44
+        frame.push_back(61);frame.push_back(22);frame.push_back(44);
+        frame.insert(frame.end(),21,0);
+        Ath10k::WMIBSSCache fiveDS;
+        Ath10k::recordWMIBSS(fiveDS,frame.data(),frame.size(),44,55,0);
+        assert(fiveDS.count==1 && !fiveDS.malformed && fiveDS.entries[0].advertisedChannel==44 && fiveDS.entries[0].rxChannel==44);
+        // Conflicting DS vs HT Operation still rejected as ds-ht-conflict.
+        auto conflict=frame;conflict[44]=36;
+        Ath10k::WMIBSSCache badConflict;
+        Ath10k::recordWMIBSS(badConflict,conflict.data(),conflict.size(),44,55,0);
+        assert(!badConflict.count && badConflict.rejects[Ath10k::BSSChannelConflict]==1);
+        // Out-of-plan DS channel (e.g. 0, 20 or 200) still rejected as ds-parameter.
+        for(UInt8 badCh:{UInt8(0),UInt8(20),UInt8(200)}){
+            auto bad=beacon({'B','a','d','5'},44);bad[44]=badCh;
+            Ath10k::WMIBSSCache cBad;
+            Ath10k::recordWMIBSS(cBad,bad.data(),bad.size(),44,55,0);
+            assert(!cBad.count && cBad.rejects[Ath10k::BSSDS]==1);
+        }
+    }
     for(UInt32 channel:{14u,35u,37u,169u}){
         Ath10k::WMIBSSCache outside;auto frame=beacon();
         Ath10k::recordWMIBSS(outside,frame.data(),frame.size(),channel,42,0);

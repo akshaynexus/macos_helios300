@@ -18,6 +18,7 @@ struct IOTimerEventSource {
     bool armed=false,enabled=true;
     static IOTimerEventSource *timerEventSource(unsigned options,OSObject *,Action) {assert(options==255);return allocFail?nullptr:new IOTimerEventSource;}
     int setTimeoutMS(unsigned ms) {assert(ms==1||ms==10||ms==100);if(scheduleFail)return 1;armed=true;return 0;}
+    int setTimeoutUS(unsigned us) {assert(us==Ath10k::kRuntimeDeferredUS);if(scheduleFail)return 1;armed=true;return 0;}
     void cancelTimeout(){armed=false;}
     void disable(){enabled=false;}
     void enable(){enabled=true;}

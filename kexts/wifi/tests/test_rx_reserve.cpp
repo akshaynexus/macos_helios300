@@ -48,21 +48,22 @@ public:
 };
 #include "rx_reserve_methods.inc"
 int main(){
-    Ath10kPCIDevice d;assert(d.prepareRXReserve());assert(d._rxReserveCount==256 && d.live==256);
+    constexpr UInt32 cap=Ath10k::kRXReserveCapacity,refill=Ath10k::kRXReserveRefillBudget;
+    Ath10kPCIDevice d;assert(d.prepareRXReserve());assert(d._rxReserveCount==cap && d.live==int(cap));
     std::vector<mbuf_t> owned;
-    for(UInt32 i=0;i<257;++i){auto p=d.takeRXPacket(64+i%1400);assert(p && p->len==64+i%1400);owned.push_back(p);}
-    assert(!d._rxReserveCount && d._perf.reserveHits==256 && d._perf.reserveMisses==1);
+    for(UInt32 i=0;i<cap+1;++i){auto p=d.takeRXPacket(64+i%1400);assert(p && p->len==64+i%1400);owned.push_back(p);}
+    assert(!d._rxReserveCount && d._perf.reserveHits==cap && d._perf.reserveMisses==1);
     for(auto p:owned)d.freePacket(p);
     d.fail=true;d.refillRXReserve();assert(d._perf.reserveFailures==1 && !d.takeRXPacket(100));
-    d.fail=false;d.refillRXReserve();assert(d._rxReserveCount==64);
+    d.fail=false;d.refillRXReserve();assert(d._rxReserveCount==refill);
     std::thread producer([&](){for(UInt32 i=0;i<10000;++i)d.refillRXReserve();});
     for(UInt32 i=0;i<10000;++i){auto p=d.takeRXPacket(14+i%1500);assert(p && p->len==14+i%1500);d.freePacket(p);}
-    producer.join();assert(d._rxReserveCount<=256);
+    producer.join();assert(d._rxReserveCount<=cap);
     d.pauseRXReserve();assert(!d._rxReserveTimer->armed && !d._rxReserveTimer->enabled);
     d.releaseRXReserve();assert(!d.live && !d._rxReserveTimer && !d._rxReserveLock && !d._rxReserveWorkLoop);
     d.releaseRXReserve();assert(!d.live);
     Ath10kPCIDevice fallback;fallback.fail=true;assert(fallback.prepareRXReserve());
-    assert(!fallback._rxReserveCount && fallback._perf.reserveFailures==4);
+    assert(!fallback._rxReserveCount && fallback._perf.reserveFailures==cap/refill);
     fallback.fail=false;auto p=fallback.takeRXPacket(60);assert(p && p->len==60);fallback.freePacket(p);
     fallback.releaseRXReserve();assert(!fallback.live);
 }

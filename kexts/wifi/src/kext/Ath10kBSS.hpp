@@ -112,7 +112,10 @@ inline void recordWMIBSS(WMIBSSCache &cache, const UInt8 *f, UInt32 bytes,
             if(!len || (id==1 && len>8) || len>32u-candidate.rateCount)candidate.ratesValid=false;
             else for(UInt32 i=0;i<len;++i)candidate.rates[candidate.rateCount++]=f[p+i];
         } else if(id==3){
-            if(haveDS || len!=1 || !f[p] || f[p]>14){rejectBSS(cache,BSSDS);return;}
+            // IEEE 802.11 defines DS Parameter Set for 2.4 GHz (1..14), but many 5 GHz APs
+            // (e.g. TP-Link Deco M4R on ch 44) also emit it carrying their 5 GHz channel.
+            // Accept any channel in the scan plan (and 14) so 5 GHz beacons are not rejected.
+            if(haveDS || len!=1 || !f[p] || (f[p]>14 && !wmiScanChannelAllowed(f[p]))){rejectBSS(cache,BSSDS);return;}
             haveDS=true;dsChannel=f[p];
         } else if(id==61){ // IEEE 802.11 HT Operation: primary channel + 21 bytes.
             if(haveHT || len!=22 || !f[p]){rejectBSS(cache,BSSHT);return;}

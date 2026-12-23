@@ -585,8 +585,10 @@ void Ath10kPCIDevice::releaseRXBatch(Ath10k::RXBatch &b)
         }else if(_networkLinkUp){
             if(!s.multicast.accepts(frame)){++s.multicast.dropped;continue;}
             mbuf_t packet=takeRXPacket(length);
-            if(!packet || mbuf_copyback(packet,0,length,frame,MBUF_DONTWAIT)){
-                if(packet)freePacket(packet);
+            if(!packet){Ath10k::rxDrop(s,Ath10k::ConnectionState::Allocation);continue;}
+            if(!mbuf_next(packet) && mbuf_len(packet)>=length){bcopy(frame,mbuf_data(packet),length);}
+            else if(mbuf_copyback(packet,0,length,frame,MBUF_DONTWAIT)){
+                freePacket(packet);
                 Ath10k::rxDrop(s,Ath10k::ConnectionState::Allocation);continue;}
             const UInt64 started=Ath10k::uptimeNS();
             _networkInterface->inputPacket(packet,length,_rxDeliveryBatch?IONetworkInterface::kInputOptionQueuePacket:0);
@@ -1361,7 +1363,11 @@ const char *Ath10kPCIDevice::submitDataPacket(const UInt8 *data,UInt32 bytes,UIn
        s.txOwned || s.maintenance.blocked || s.spectrum.pending || s.spectrum.inFlight || s.probe.active || s.txPauseMask || s.csa.blocked || (s.radio.blocked || s.radio.powerBlocked) || s.dataPending>=Ath10k::kDataTxSlots)return "data-tx-not-ready";
     const UInt8 tid=Ath10k::txPriorityTID(s,data,bytes);
     if(tid==255){++s.txAdmissionDropped;return nullptr;}
-    UInt32 index=0;while(index<Ath10k::kDataTxSlots && s.dataTX[index].owned)++index;
+    UInt32 index=Ath10k::kDataTxSlots;
+    for(UInt32 n=0;n<Ath10k::kDataTxSlots;++n){
+        const UInt32 cand=(s.dataSlotHint+n)&(Ath10k::kDataTxSlots-1);
+        if(!s.dataTX[cand].owned){index=cand;s.dataSlotHint=(cand+1)&(Ath10k::kDataTxSlots-1);break;}
+    }
     if(index==Ath10k::kDataTxSlots)return "data-tx-slot-accounting";
     auto &buf=_dataBuffers[index];auto &slot=s.dataTX[index];
     if((!buf.payload.allocated() && !buf.payload.allocate(2048,128,_dmaMapper,Ath10kDMABuffer::Role::Payload)) ||

@@ -220,7 +220,7 @@ public:
     // The AP acknowledges what was transmitted: HTT TX completion indication(s), then the runtime tick.
     void complete(size_t max=~size_t(0)){
         std::vector<UInt16> ids;
-        while(!pendingIds.empty() && ids.size()<max && ids.size()<Ath10k::kDataTxSlots){ids.push_back(pendingIds.front());pendingIds.erase(pendingIds.begin());}
+        while(!pendingIds.empty() && ids.size()<max && ids.size()<Ath10k::kDataTxSlots && ids.size()<64){ids.push_back(pendingIds.front());pendingIds.erase(pendingIds.begin());}
         if(!ids.empty()){
             std::vector<UInt8> p((12+ids.size()*2+3)&~size_t(3));p[0]=1;p[8]=7;p[10]=UInt8(ids.size());
             Ath10k::htcWriteLE16(p.data()+2,UInt16(p.size()-8));
@@ -247,7 +247,7 @@ static void outputThreadNeverStarted(){
 // 2. The fix: link-up starts the thread; N frames reach HTT TX, complete, Opkts=N.
 static void framesReachHTT(){
     NativeTxRig r;r.link(true);assert(!r.iface.halted() && r.thread.started());
-    const unsigned N=700; // more than the gated queue (256) + the TX window (64): NoResources and signalOutputThread run
+    const unsigned N=(Ath10k::kOutputQueueCapacity+Ath10k::kDataTxSlots)*2; // exceeds gated queue + TX window even with periodic completions: NoResources and signalOutputThread run
     for(unsigned i=0;i<N;++i){
         auto payload=udp(uint16_t(50000+i),9,std::vector<uint8_t>(100+i%900,uint8_t(i)));
         r.send(ethernet(r.router,r.mac,0x0800,ipv4(17,0xc0a80119,0xc0a80101,payload)));

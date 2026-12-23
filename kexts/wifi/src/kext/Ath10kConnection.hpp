@@ -39,7 +39,7 @@ enum class DisconnectStage : UInt32 { None, Drain, Down, ClearPair, ClearGroup, 
 #define ATH10K_AMSDU_LIMIT 3
 #endif
 static constexpr UInt32 kDataTxSlots=ATH10K_DATA_TX_SLOTS;
-static_assert(kDataTxSlots==16 || kDataTxSlots==32 || kDataTxSlots==64,"TX supports 16, 32 or 64 slots");
+static_assert(kDataTxSlots==16 || kDataTxSlots==32 || kDataTxSlots==64 || kDataTxSlots==128 || kDataTxSlots==256,"TX supports 16, 32, 64, 128 or 256 slots");
 struct DataTxSlot {
     bool owned=false,ceConsumed=false,complete=false;
     UInt16 id=0;UInt32 ceNext=0,status=0,bytes=0;UInt64 sinceMs=0;bool httObserved=false,waitReported=false;
@@ -156,6 +156,7 @@ struct ConnectionState {
     UInt64 dataStallSinceMs=0,dataPauseSinceMs=0;
     bool dataStallArmed=false,dataPauseArmed=false;
     DataTxSlot dataTX[kDataTxSlots]{};
+    UInt32 dataSlotHint=0;
     UInt32 dataPending=0,dataWrite=0,dataRead=0,dataHigh=0,dataStalls=0;
     UInt32 stallManagement=0,stallFirmwarePause=0,stallSlots=0;
     UInt32 dataCompleted=0,dataNoAck=0,dataDiscard=0;
@@ -1457,7 +1458,7 @@ inline const char *validateConnectionHTT(const ConnectionState &s,const UInt8 *f
            f[9]!=expectedSecurityIndication(s))return "security-indication-unexpected";
         break;
     case 7: {
-        if(end<16 || !f[10] || f[10]>kDataTxSlots || 12u+2u*f[10]>end)return "data-completion-length";
+        if(end<16 || !f[10] || UInt32(f[10])>kDataTxSlots || 12u+2u*f[10]>end)return "data-completion-length";
         if((f[9]&7)>4)return "data-completion-status";
         // Validate the entire ID list before mutating ownership or HTC credits.
         for(UInt32 i=0;i<f[10];++i){

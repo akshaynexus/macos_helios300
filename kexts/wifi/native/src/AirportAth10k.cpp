@@ -313,18 +313,27 @@ IOOutputQueue *AirportAth10k::createOutputQueue()
 IOReturn AirportAth10k::outputStart(IONetworkInterface *interface,IOOptionBits)
 {
     struct Ops {
-        IONetworkInterface *interface;IOOutputQueue *queue;
+        IONetworkInterface *interface;IOOutputQueue *queue;mbuf_t cached=nullptr;
         bool ready() const {return interface && queue;}
         UInt32 size() const {return queue->getSize();}
         UInt32 capacity() const {return queue->getCapacity();}
-        mbuf_t dequeue() const {
-            mbuf_t head=nullptr;uint32_t count=0;
-            if(airportDequeueOutputPackets(interface,1,&head,nullptr,&count,nullptr)!=kIOReturnSuccess || !head)return nullptr;
-            mbuf_setnextpkt(head,nullptr);return head;
+        mbuf_t dequeue() {
+            if(!cached){
+                const UInt32 cur=queue->getSize(),cap=queue->getCapacity();
+                UInt32 room=(cur+1<cap)?(cap-1-cur):1u;
+                if(room>32u)room=32u;
+                mbuf_t head=nullptr;uint32_t count=0;
+                if(airportDequeueOutputPackets(interface,room,&head,nullptr,&count,nullptr)!=kIOReturnSuccess || !head)return nullptr;
+                cached=head;
+            }
+            mbuf_t pkt=cached;cached=mbuf_nextpkt(pkt);mbuf_setnextpkt(pkt,nullptr);
+            return pkt;
         }
         void enqueue(mbuf_t packet) const {queue->enqueue(packet,nullptr);}
-    } ops{interface,getOutputQueue()};
-    return AirportTx::pull(ops,pullStats);
+    } ops{interface,getOutputQueue(),nullptr};
+    const IOReturn r=AirportTx::pull(ops,pullStats);
+    while(ops.cached){mbuf_t pkt=ops.cached;ops.cached=mbuf_nextpkt(pkt);mbuf_setnextpkt(pkt,nullptr);ops.enqueue(pkt);}
+    return r;
 }
 
 // The BSD interface's output thread is halted from IONetworkInterface::init on

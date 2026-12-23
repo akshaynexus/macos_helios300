@@ -15,6 +15,9 @@ static void IOFree(void *p,size_t){free(p);}
 struct Packet {std::vector<UInt8> bytes;explicit Packet(size_t n):bytes(n){}};
 using mbuf_t=Packet *;
 static constexpr int MBUF_DONTWAIT=0;
+static mbuf_t mbuf_next(mbuf_t){return nullptr;}
+static size_t mbuf_len(mbuf_t p){return p->bytes.size();}
+static void *mbuf_data(mbuf_t p){return p->bytes.data();}
 static int mbuf_copyback(mbuf_t p,size_t at,size_t bytes,const void *data,int){
     assert(at+bytes<=p->bytes.size());memcpy(p->bytes.data()+at,data,bytes);return 0;
 }
@@ -121,13 +124,14 @@ int main(){
         Ath10kPCIDevice batch;auto &s=batch._connection;s.stage=LinkStage::Connected;
         s.portAuthorized=s.firmwareReorder=true;s.local[0]=s.bssid[0]=2;s.peerCount=1;s.peerIDs[0]=1u<<7;
         UInt8 frame[2048];batch._rxDeliveryBatch=true;
-        for(UInt32 i=0;i<65;++i){descriptor(frame,s,i,i,false);batch._rxBatch.reset();
+        constexpr UInt32 limit=Ath10k::kRXDeliveryBatchLimit;
+        for(UInt32 i=0;i<limit+1;++i){descriptor(frame,s,i,i,false);batch._rxBatch.reset();
             batch.deliverNetworkRX(frame,1,7,0,2048);batch.finishNetworkRX();}
-        assert(batch.interface.frames.size()==64 && batch.interface.queued.size()==1 && batch._perf.rxFlushMax==64);
-        batch.flushNetworkRX();assert(batch.interface.frames.size()==65 && batch.interface.queued.empty() && batch.interface.flushes==2);
+        assert(batch.interface.frames.size()==limit && batch.interface.queued.size()==1 && batch._perf.rxFlushMax==limit);
+        batch.flushNetworkRX();assert(batch.interface.frames.size()==limit+1 && batch.interface.queued.empty() && batch.interface.flushes==2);
         batch.flushNetworkRX();assert(batch.interface.flushes==2);
         aggregate(frame,s,true);batch._rxBatch.reset();batch.deliverNetworkRX(frame,1,7,0,2048);batch.finishNetworkRX();
-        batch.flushNetworkRX();assert(batch.interface.frames.size()==65);
+        batch.flushNetworkRX();assert(batch.interface.frames.size()==limit+1);
     }
 #if AIRPORT_ATH10K_WPASEC
     { // 802.1X before the port opens: EAP goes to the stack (eapolclient), EAPOL-Key to the supplicant, data is refused.

@@ -13,7 +13,8 @@ static constexpr UInt8 kAMPDULimit=ATH10K_AMPDU_LIMIT,kAMSDULimit=ATH10K_AMSDU_L
 
 // Linux v6.12 QCA6174 PCI htt_rx_desc_v1 / ring32 ABI.
 static constexpr UInt32 kHTTRingEntries=2048, kHTTRxPosted=1023, kHTTRxBufferBytes=2048;
-static constexpr UInt32 kHTTRxBudget=64;
+static constexpr UInt32 kHTTRxBudget=128;
+static constexpr UInt32 kHTTRxHashSize=2048, kHTTRxHashMask=kHTTRxHashSize-1;
 static constexpr UInt32 kHTTRxDoneRetryLimit=100;
 static constexpr UInt32 kHTTSetupCookie=0xa7100044;
 struct RxSetupState {
@@ -23,6 +24,8 @@ struct RxSetupState {
     UInt32 rxMode=0; // 1: ordered RX_IND, 2: explicit paddr ownership.
     UInt32 addresses[kHTTRxPosted]{};
     bool addressPending[kHTTRxPosted]{};
+    UInt16 paddrHash[kHTTRxHashSize]{};
+    bool paddrHashEnabled=false, paddrHashDirty=true;
     UInt16 completionIds[kHTTRingEntries]{},completionLengths[kHTTRingEntries]{};
     bool completionFragment[kHTTRingEntries]{};
     UInt32 fragIndications=0,pnIndications=0,rxChainWaits=0;
@@ -42,6 +45,40 @@ struct RxSetupState {
 };
 inline bool dmaSpan32(UInt64 address,UInt64 length) {
     return address && length && address<=0xffffffffULL && length-1<=0xffffffffULL-address;
+}
+inline UInt32 rxPaddrHashKey(UInt32 address) {
+    return ((address>>11)^(address>>22)^(address>>3))&kHTTRxHashMask;
+}
+inline void rxSetAddress(RxSetupState &s,UInt32 id,UInt32 address) {
+    if(id>=kHTTRxPosted)return;
+    s.paddrHashEnabled=true;
+    if(s.addresses[id]!=address){s.addresses[id]=address;s.paddrHashDirty=true;}
+}
+inline void rxRebuildPaddrHash(RxSetupState &s) {
+    for(UInt32 i=0;i<kHTTRxHashSize;++i)s.paddrHash[i]=0xffffu;
+    for(UInt32 id=0;id<kHTTRxPosted;++id){
+        const UInt32 a=s.addresses[id];
+        if(!a)continue;
+        UInt32 slot=rxPaddrHashKey(a);
+        while(s.paddrHash[slot]!=0xffffu)slot=(slot+1)&kHTTRxHashMask;
+        s.paddrHash[slot]=static_cast<UInt16>(id);
+    }
+    s.paddrHashDirty=false;
+}
+inline UInt32 rxLookupAddress(RxSetupState &s,UInt32 address) {
+    if(s.paddrHashEnabled){
+        if(s.paddrHashDirty)rxRebuildPaddrHash(s);
+        UInt32 slot=rxPaddrHashKey(address);
+        for(UInt32 probes=0;probes<kHTTRxHashSize;++probes){
+            const UInt16 id=s.paddrHash[slot];
+            if(id==0xffffu)return kHTTRxPosted;
+            if(s.addresses[id]==address)return id;
+            slot=(slot+1)&kHTTRxHashMask;
+        }
+        return kHTTRxPosted;
+    }
+    UInt32 id=0;for(;id<kHTTRxPosted;++id)if(s.addresses[id]==address)break;
+    return id;
 }
 inline UInt32 buildRxSetup(UInt8 *f, UInt32 capacity, UInt32 stage,
                            UInt8 wmiEndpoint,UInt8 httEndpoint,const UInt8 *mac,
@@ -118,7 +155,7 @@ inline const char *parseHTTSetup(const UInt8 *f,UInt32 bytes,UInt8 endpoint,
         for(UInt32 n=0;n<addressCount;++n){
             const UInt32 address=wmiReadLE32(f+16+8*n),length=htcReadLE16(f+20+8*n);
             if(!address || length>16384)return "htt-paddr-span";
-            UInt32 id=0;for(;id<kHTTRxPosted;++id)if(state.addresses[id]==address)break;
+            const UInt32 id=rxLookupAddress(state,address);
             if(id==kHTTRxPosted || state.addressPending[id])return "htt-paddr-ownership";
             for(UInt32 k=0;k<n;++k)if(addressIds[k]==id)return "htt-paddr-duplicate";
             addressIds[n]=static_cast<UInt16>(id);
